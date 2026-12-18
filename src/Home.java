@@ -74,7 +74,7 @@ public final class Home extends Activity {
 
     private static class App {
         final ComponentName component;
-        final String id, label, match, key;
+        final String id, label, match, key, sourceDir;
         final boolean system;
         final Set<Icon> targets = Collections.newSetFromMap(new WeakHashMap<>());
         int pending;
@@ -87,7 +87,8 @@ public final class Home extends Activity {
             match = (label + "\n" + pkg).toLowerCase(Locale.ROOT);
             ApplicationInfo ai = info.activityInfo.applicationInfo;
             system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-            String identity = id + "|" + ai.sourceDir + "|" + new java.io.File(ai.sourceDir).lastModified() + "|"
+            sourceDir = ai.sourceDir;
+            String identity = id + "|" + sourceDir + "|" + new java.io.File(sourceDir).lastModified() + "|"
                     + info.getIconResource() + "|" + config;
             key = pkg + "_i_" + UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
@@ -317,7 +318,47 @@ public final class Home extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    private void reload() {
+    private Map<String,ResolveInfo> availableApps() {
+        Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        Map<String,ResolveInfo> available = new LinkedHashMap<>();
+        for (ResolveInfo info : getPackageManager().queryIntentActivities(intent,0)) {
+            ActivityInfo activity = info.activityInfo;
+            if (activity.exported && !getPackageName().equals(activity.packageName))
+                available.put(new ComponentName(activity.packageName,activity.name).flattenToString(),info);
+        }
+        return available;
+    }
+
+    // Android may skip a package notification while Home is in the background.
+    // Leave the grid and pending icon loads alone when the installed apps match.
+    private void checkApps() {
+        if (prefs == null) return;
+        int version = generation;
+        worker.execute(() -> {
+            if (version != generation) return;
+            Map<String,ResolveInfo> available = availableApps();
+            main.post(() -> {
+                if (version != generation) return;
+                boolean different = apps.size() != available.size();
+                for (App app : apps.values()) {
+                    ResolveInfo info = available.get(app.id);
+                    if (info == null || !app.sourceDir.equals(info.activityInfo.applicationInfo.sourceDir)) {
+                        different = true;
+                        String pkg = app.component.getPackageName();
+                        if (changed.add(pkg)) loader.post(() -> icons.invalidate(pkg));
+                    }
+                }
+                if (different) {
+                    dismissMenu();
+                    reload(available);
+                }
+            });
+        });
+    }
+
+    private void reload() { reload(null); }
+
+    private void reload(Map<String,ResolveInfo> scanned) {
         if (prefs == null) return;
         int version = ++generation;
         List<String> first = new ArrayList<>(pins);
@@ -329,13 +370,7 @@ public final class Home extends Activity {
         worker.execute(() -> {
             if (version != generation) return;
             PackageManager pm = getPackageManager();
-            Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-            Map<String,ResolveInfo> available = new LinkedHashMap<>();
-            for (ResolveInfo info : pm.queryIntentActivities(query,0)) {
-                ActivityInfo activity = info.activityInfo;
-                if (activity.exported && !getPackageName().equals(activity.packageName))
-                    available.put(new ComponentName(activity.packageName,activity.name).flattenToString(),info);
-            }
+            Map<String,ResolveInfo> available = scanned == null ? availableApps() : scanned;
             if (early) {
                 Map<String,App> favourites = new LinkedHashMap<>();
                 for (String id : first) {
@@ -567,6 +602,7 @@ public final class Home extends Activity {
 
     private void open() {
         if (drawer.isShown()) return;
+        checkApps();
         if (search == null) makeDrawer();
         bottom.setVisibility(View.INVISIBLE);
         drawer.setVisibility(View.VISIBLE);
@@ -711,6 +747,10 @@ public final class Home extends Activity {
 
     @Override public void onBackPressed() { stopMotion(); close(); }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); stopMotion(); close(); }
+    @Override protected void onResume() {
+        super.onResume();
+        checkApps();
+    }
     @Override protected void onPause() {
         stopMotion();
         dismissMenu();

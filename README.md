@@ -1,6 +1,6 @@
 # Still Home
 
-Still Home 1.4 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
+Still Home 1.5 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.
@@ -9,7 +9,7 @@ Still Home 1.4 uses the system wallpaper on Android 11 or later. It asks Android
 5. Pin up to five apps. Move pins left or right. **Remove from home** keeps the app installed.
 6. Use **App info** for system controls. **Uninstall** asks Android to confirm removal of a user app.
 
-On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Later installs appear in the drawer. Hold the wallpaper to change it.
+On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Still Home checks for new and removed apps when you return home or open the app list. Hold the wallpaper to change it.
 
 ## Sharing
 
@@ -36,3 +36,16 @@ Install `build/share-test/reader.apk` and `single.apk`. Use `-i com.android.vend
 Use `adb install-multiple` for `multi.apk` and `split.apk` together. Always select the emulator with `-s`.
 Search for Probe APK and Probe Bundle. Check that **Test shortcut** is absent. Share each format to **Read Probe** only.
 Look for PASS on screen. The receiver checks the link, read access, file names and file contents against the installed apps.
+
+## Missed install test
+
+Use a disposable Android 11 emulator. Run `bash tests/share/build.sh` and keep its test apps outside the build folder.
+In a temporary copy of Still Home, change the receiver's data scheme from `package` to `test-missed` in `src/Home.java`.
+Build and install this copy only on the emulator. This prevents install and removal notices from reaching Still Home.
+
+1. Open Still Home. Install `single.apk` while the app list is closed.
+2. Swipe up. Check that **Probe APK** appears.
+3. Open **Probe APK**. Install `multi.apk` and `split.apk` together. Press Back.
+4. Open the app list and check for **Probe Bundle**. Close the list.
+5. Uninstall `dev.fixture.multi`. Open the list again. Check that only **Probe APK** remains from the test.
+6. Repeat with the normal build. Keep the list open during installation and removal. It should update immediately.
