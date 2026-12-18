@@ -26,6 +26,10 @@ Temporary apps used the four requested package names. Another test app offered a
 Checks covered dock order, drawer gestures, typed search, install, replacement, uninstall, pin changes, process restart, launch, Back, Home and switching launchers.
 Home screenshots matched before and after installation.
 
-The emulator lacked a normal phone wallpaper, system bars and on-screen keyboard.
-Tests could not confirm the Urdu line, real icons, app info screen, wallpaper picker or keyboard layout.
-No physical phone, XOS, Redmi or Android 13 test ran.
+On Android 13, swipes from the wallpaper and a dock icon opened the same full app list.
+A temporary test keyboard stayed hidden until a tap on Search.
+After a search, pressing Home and reopening the drawer cleared the filter and hid the keyboard.
+
+The test images lacked the phone wallpaper, normal system bars and stock keyboard.
+Tests could not confirm the Urdu line, real icons, app info screen or wallpaper picker.
+No physical phone, XOS or Redmi test ran.
