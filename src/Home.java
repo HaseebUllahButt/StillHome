@@ -39,7 +39,7 @@ public final class Home extends Activity {
     private final Share share = new Share();
     private boolean opening, refreshPending;
     private String query;
-    private final ExecutorService shortcuts = Executors.newSingleThreadExecutor();
+    private final ExecutorService policyChecks = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private volatile int generation;
     private Icons icons;
@@ -54,8 +54,12 @@ public final class Home extends Activity {
     private final List<Runnable> completed = new ArrayList<>();
     private boolean ready;
     private final Set<String> changed = new HashSet<>();
-    private float startY;
-    private boolean swipe;
+    private enum Touch { CHILD, OPEN, PULL, DRAG, CONSUME }
+    private Touch touch = Touch.CHILD;
+    private float startX, startY;
+    private int slop;
+    private boolean settling, closing;
+    private VelocityTracker velocity;
     private final BroadcastReceiver changes = new BroadcastReceiver() {
         public void onReceive(Context context, Intent event) {
             if (Intent.ACTION_PACKAGE_REMOVED.equals(event.getAction())
@@ -93,6 +97,7 @@ public final class Home extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        slop = ViewConfiguration.get(this).getScaledTouchSlop();
         Share.clean(this);
         icons = new Icons(getApplicationContext(),dp(48));
         Display display = getDisplay();
@@ -164,9 +169,23 @@ public final class Home extends Activity {
     }
 
     private void makeDrawer() {
+        drawer.setClickable(true);
         drawer.setOrientation(LinearLayout.VERTICAL);
-        drawer.setPadding(dp(12),dp(18),dp(12),0);
-        drawer.setBackgroundColor(0xff101819);
+        drawer.setPadding(dp(12),dp(9),dp(12),0);
+        GradientDrawable sheet = new GradientDrawable();
+        sheet.setColor(0xff101819);
+        float r = dp(22);
+        sheet.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+        drawer.setBackground(sheet);
+        View handle = new View(this);
+        GradientDrawable grip = new GradientDrawable();
+        grip.setCornerRadius(dp(2));
+        grip.setColor(0xff718584);
+        handle.setBackground(grip);
+        LinearLayout.LayoutParams gripSize = new LinearLayout.LayoutParams(dp(36),dp(4));
+        gripSize.gravity = Gravity.CENTER_HORIZONTAL;
+        gripSize.bottomMargin = dp(13);
+        drawer.addView(handle,gripSize);
         drawer.setVisibility(View.INVISIBLE);
         drawer.setFocusableInTouchMode(true);
         LinearLayout bar = new LinearLayout(this);
@@ -195,25 +214,29 @@ public final class Home extends Activity {
         TextView menu = new TextView(this);
         menu.setText("⋮");
         menu.setTextSize(26);
+        menu.setBackground(AppMenu.feedback(dp(26)));
         menu.setGravity(Gravity.CENTER);
         menu.setContentDescription("Home settings");
         menu.setOnClickListener(v -> settings());
         bar.addView(menu,dp(52),MATCH_PARENT);
         drawer.addView(bar,MATCH_PARENT,dp(54));
         TextView sample = new TextView(this);
-        sample.setTextSize(12);
+        sample.setTextSize(13);
         labelPaint = new TextPaint(sample.getPaint());
-        labelPaint.setColor(sample.getCurrentTextColor());
-        cellHeight = dp(11)+dp(46)+dp(13)+sample.getLineHeight()*2+dp(10);
+        labelPaint.setColor(0xffe4efed);
+        cellHeight = dp(11)+dp(46)+dp(8)+sample.getLineHeight()*2+dp(9);
         grid = new GridView(this);
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setColumnWidth(dp(80));
-        grid.setPadding(0,dp(20),0,dp(16));
+        grid.setPadding(0,dp(8),0,dp(16));
         grid.setClipToPadding(false);
+        grid.setSelector(AppMenu.feedback(dp(16)));
         grid.setAdapter(adapter);
         grid.setOnItemClickListener((p,v,i,id) -> launch(results.get(i)));
         grid.setOnItemLongClickListener((p,v,i,id) -> { options(results.get(i),v); return true; });
-        drawer.addView(grid,MATCH_PARENT,MATCH_PARENT);
+        LinearLayout.LayoutParams gridSize = new LinearLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT);
+        gridSize.topMargin = dp(6);
+        drawer.addView(grid,gridSize);
         empty = new TextView(this);
         empty.setGravity(Gravity.CENTER);
         drawer.addView(empty,MATCH_PARENT,MATCH_PARENT);
@@ -488,33 +511,32 @@ public final class Home extends Activity {
     }
 
     private void options(App app, View anchor) {
-        swipe = false;
+        touch = Touch.CHILD;
         dismissMenu();
         Bitmap bitmap = ((Icon)anchor).bitmap;
         AppMenu panel = new AppMenu(this,app.label,bitmap != null ? bitmap : icons.peek(app.key));
         menu = panel;
         int pos = pins.indexOf(app.id);
         if (pos<0) {
-            panel.action("Pin to home", () -> {
+            panel.action(R.drawable.pin, "Pin to home", () -> {
                 if (pins.size()>=LIMIT) toast("Remove a pin first");
                 else editPin(app,pos,() -> pins.add(app.id));
             });
         } else {
-            panel.action("Remove from home", () -> editPin(app,pos,() -> pins.remove(pos)));
-            if (pos>0) panel.action("Move left", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos-1)));
-            if (pos<pins.size()-1) panel.action("Move right", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos+1)));
+            panel.action(R.drawable.remove, "Remove from home", () -> editPin(app,pos,() -> pins.remove(pos)));
+            if (pos>0) panel.action(R.drawable.left, "Move left", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos-1)));
+            if (pos<pins.size()-1) panel.action(R.drawable.right, "Move right", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos+1)));
         }
         String pkg = app.component.getPackageName();
         Uri uri = Uri.fromParts("package",pkg,null);
-        panel.action("App info", () -> start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,uri)));
-        panel.action("Share", () -> share.show(this,pkg));
-        shortcuts.execute(() -> {
+        panel.action(R.drawable.info, "App info", () -> start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,uri)));
+        panel.action(R.drawable.share, "Share", () -> share.show(this,pkg));
+        policyChecks.execute(() -> {
             boolean uninstall = !app.system && canUninstall(pkg);
-            List<ShortcutInfo> list = panel.shortcuts(app.component);
             main.post(() -> {
                 if (menu!=panel || !anchor.isShown() || apps.get(app.id)!=app || anchor.getTag()!=app) return;
-                if (uninstall) panel.action("Uninstall", () -> start(new Intent(Intent.ACTION_DELETE,uri)));
-                panel.show(anchor,list);
+                if (uninstall) panel.action(R.drawable.uninstall, "Uninstall", () -> start(new Intent(Intent.ACTION_DELETE,uri)));
+                panel.show(anchor);
             });
         });
     }
@@ -525,6 +547,7 @@ public final class Home extends Activity {
     }
 
     private void settings() {
+        touch = Touch.CHILD;
         choose("Still Home",new String[]{"Wallpaper","Choose home app (switch to XOS)"}, i ->
             start(new Intent(i==0 ? Intent.ACTION_SET_WALLPAPER : Settings.ACTION_HOME_SETTINGS)));
     }
@@ -566,37 +589,130 @@ public final class Home extends Activity {
         share.dismiss();
         if (dialog != null) dialog.dismiss();
         if (!drawer.isShown()) return;
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
-
-        search.clearFocus();
+        hideKeyboard();
+        closing = settling = false;
         drawer.animate().cancel();
         drawer.setTranslationY(0);
         bottom.setVisibility(View.VISIBLE);
         drawer.setVisibility(View.INVISIBLE);
         finishOpening();
         if (search.length()!=0) search.setText("");
+        grid.setSelection(0);
+    }
+
+    private void hideKeyboard() {
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
+        drawer.requestFocus();
+    }
+
+    private void settle(boolean dismiss) {
+        closing = dismiss;
+        settling = true;
+        if (dismiss) hideKeyboard();
+        // The keyboard can release space while the drawer is moving.
+        drawer.animate().translationY(dismiss ? getResources().getDisplayMetrics().heightPixels : 0)
+                .setDuration(dismiss ? 180 : 155)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .withEndAction(() -> {
+                    settling = false;
+                    if (dismiss) close();
+                    else bottom.setVisibility(View.INVISIBLE);
+                }).start();
+    }
+
+    private void stopMotion() {
+        drawer.animate().cancel();
+        if (opening) finishOpening();
+        if (closing) close();
+        else if (settling || touch == Touch.DRAG) {
+            settling = false;
+            drawer.setTranslationY(0);
+            bottom.setVisibility(View.INVISIBLE);
+        }
+        resetTouch();
+    }
+
+    private void resetTouch() {
+        touch = Touch.CHILD;
+        if (velocity != null) {
+            velocity.recycle();
+            velocity = null;
+        }
+    }
+
+    private void cancelChild(MotionEvent event) {
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
-        if (e.getActionMasked()==MotionEvent.ACTION_DOWN) {
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
             dismissMenu();
-            startY=e.getY();
-            swipe=!drawer.isShown();
-        } else if (swipe && e.getActionMasked()==MotionEvent.ACTION_MOVE && startY-e.getY()>dp(42)) {
-            swipe=false;
-            MotionEvent cancel=MotionEvent.obtain(e);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            super.dispatchTouchEvent(cancel);
-            cancel.recycle();
-            open();
-            return true;
+            boolean interrupted = closing;
+            stopMotion();
+            startX = e.getX();
+            startY = e.getY();
+            if (!drawer.isShown()) {
+                touch = Touch.OPEN;
+                // A quick reverse swipe can reopen without tapping a newly exposed pin.
+                if (interrupted) return true;
+            } else {
+                int[] location = new int[2];
+                grid.getLocationInWindow(location);
+                // Decide once. Scrolling back to the first row never dismisses the drawer.
+                if (!grid.isShown() || startY < location[1] || !grid.canScrollList(-1)) {
+                    touch = Touch.PULL;
+                    velocity = VelocityTracker.obtain();
+                }
+            }
         }
-        return super.dispatchTouchEvent(e);
+        if (velocity != null) velocity.addMovement(e);
+        if (action == MotionEvent.ACTION_POINTER_DOWN && touch != Touch.CONSUME) {
+            if (touch == Touch.DRAG) settle(false);
+            else cancelChild(e);
+            touch = Touch.CONSUME;
+        }
+        float dy = e.getY()-startY;
+        if ((action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)
+                && (touch == Touch.PULL || touch == Touch.OPEN)) {
+            float dx = Math.abs(e.getX()-startX);
+            if (dx > slop && dx >= Math.abs(dy)) touch = Touch.CHILD;
+            else if (touch == Touch.PULL && dy < -slop) touch = Touch.CHILD;
+            else if (touch == Touch.PULL && dy > slop) {
+                cancelChild(e);
+                touch = Touch.DRAG;
+                bottom.setVisibility(View.VISIBLE);
+            } else if (touch == Touch.OPEN && dy < -dp(42)) {
+                cancelChild(e);
+                touch = Touch.CONSUME;
+                open();
+            }
+        }
+        if (touch == Touch.DRAG && action == MotionEvent.ACTION_MOVE)
+            drawer.setTranslationY(Math.max(0,dy-slop));
+        boolean consumed = touch == Touch.DRAG || touch == Touch.CONSUME;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (touch == Touch.DRAG) {
+                velocity.computeCurrentVelocity(1000);
+                // A short flick can arrive with no intermediate move samples.
+                long elapsed = Math.max(1,e.getEventTime()-e.getDownTime());
+                float speed = velocity.getYVelocity();
+                if (speed == 0 && elapsed < 140) speed = dy*1000f/elapsed;
+                settle(action == MotionEvent.ACTION_UP && (dy >= dp(122)
+                        || (dy >= dp(28) && speed >= dp(850))));
+            }
+            resetTouch();
+        }
+        return consumed || super.dispatchTouchEvent(e);
     }
 
-    @Override public void onBackPressed() { close(); }
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); close(); }
+    @Override public void onBackPressed() { stopMotion(); close(); }
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); stopMotion(); close(); }
     @Override protected void onPause() {
+        stopMotion();
         dismissMenu();
         share.dismiss();
         super.onPause();
@@ -605,7 +721,7 @@ public final class Home extends Activity {
     @Override protected void onDestroy() {
         dismissMenu();
         share.dismiss();
-        shortcuts.shutdownNow();
+        policyChecks.shutdownNow();
         if (dialog != null) dialog.dismiss();
         ++generation;
         unregisterReceiver(changes);

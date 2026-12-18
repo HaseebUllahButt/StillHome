@@ -1,14 +1,13 @@
 # Still Home
 
-Still Home 1.3 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
+Still Home 1.4 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.
-3. Swipe up or tap the arrow to see apps. Tap search to type. Press Back or Home to return.
+3. Swipe up or tap the arrow to see apps. Tap search to type. Pull down from the search bar or the top of the list, or press Back or Home to return.
 4. Hold an app in the dock, app list or search results. Lift your finger, then tap an action.
 5. Pin up to five apps. Move pins left or right. **Remove from home** keeps the app installed.
 6. Use **App info** for system controls. **Uninstall** asks Android to confirm removal of a user app.
-7. Tap an app shortcut if the app and Android offer one. Set Still Home as the default home app to enable shortcuts.
 
 On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Later installs appear in the drawer. Hold the wallpaper to change it.
 
@@ -35,5 +34,5 @@ Use the same key for updates. The script does not install or publish anything.
 Use a disposable emulator with Still Home as the default launcher. Run `bash tests/share/build.sh`.
 Install `build/share-test/reader.apk` and `single.apk`. Use `-i com.android.vending` for the single app to test the link.
 Use `adb install-multiple` for `multi.apk` and `split.apk` together. Always select the emulator with `-s`.
-Search for Probe APK and Probe Bundle. Try **Test shortcut**. Share each format to **Read Probe** only.
+Search for Probe APK and Probe Bundle. Check that **Test shortcut** is absent. Share each format to **Read Probe** only.
 Look for PASS on screen. The receiver checks the link, read access, file names and file contents against the installed apps.

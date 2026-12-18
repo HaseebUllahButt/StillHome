@@ -1,22 +1,17 @@
 package dev.stillhome;
 
 import android.app.Activity;
-import android.content.*;
-import android.content.pm.*;
 import android.graphics.*;
 import android.graphics.drawable.*;
-import android.os.*;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
-import java.util.*;
 import static android.view.ViewGroup.LayoutParams.*;
 
 final class AppMenu {
     private final Activity home;
     private final LinearLayout rows;
     private final PopupWindow popup;
-    private final LauncherApps launcher;
 
     private int dp(int value) {
         return Math.round(value * home.getResources().getDisplayMetrics().density);
@@ -24,9 +19,9 @@ final class AppMenu {
 
     AppMenu(Activity home, String label, Bitmap icon) {
         this.home = home;
-        launcher = home.getSystemService(LauncherApps.class);
         ScrollView scroll = new ScrollView(home);
         rows = new LinearLayout(home);
+        rows.setPadding(dp(4),0,dp(4),dp(4));
         rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows,MATCH_PARENT,WRAP_CONTENT);
         popup = new PopupWindow(scroll,WRAP_CONTENT,WRAP_CONTENT,true);
@@ -49,7 +44,7 @@ final class AppMenu {
             title.setCompoundDrawablesRelative(image,null,null,null);
             title.setCompoundDrawablePadding(dp(12));
         }
-        title.setMinHeight(dp(58));
+        title.setMinHeight(dp(54));
         divider();
     }
 
@@ -62,19 +57,35 @@ final class AppMenu {
     private TextView row(String label) {
         TextView text = new TextView(home);
         text.setText(label);
-        text.setTextSize(16);
+        text.setTextSize(15);
         text.setMaxLines(1);
         text.setEllipsize(TextUtils.TruncateAt.END);
         text.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        text.setPaddingRelative(dp(18),dp(6),dp(18),dp(6));
+        text.setPaddingRelative(dp(14),dp(6),dp(14),dp(6));
         text.setMinHeight(dp(48));
         rows.addView(text,MATCH_PARENT,WRAP_CONTENT);
         return text;
     }
 
-    void action(String label, Runnable run) {
+    static Drawable feedback(int radius) {
+        GradientDrawable fill = new GradientDrawable();
+        fill.setColor(0x1ca2e6ce);
+        fill.setCornerRadius(radius);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed},fill);
+        states.addState(new int[]{android.R.attr.state_focused},fill);
+        return states;
+    }
+
+    void action(int resource, String label, Runnable run) {
         TextView text = row(label);
-        text.setBackgroundResource(android.R.drawable.list_selector_background);
+        boolean destructive = resource == R.drawable.uninstall;
+        text.setTextColor(destructive ? 0xffffaea6 : 0xffeef8f6);
+        Drawable symbol = home.getDrawable(resource).mutate();
+        symbol.setTint(destructive ? 0xffffaea6 : 0xffa2d8cb);
+        text.setCompoundDrawablesRelativeWithIntrinsicBounds(symbol,null,null,null);
+        text.setCompoundDrawablePadding(dp(12));
+        text.setBackground(feedback(dp(14)));
         text.setFocusable(true);
         text.setOnClickListener(v -> {
             dismiss();
@@ -82,43 +93,14 @@ final class AppMenu {
         });
     }
 
-    List<ShortcutInfo> shortcuts(ComponentName app) {
-        try {
-            if (launcher.hasShortcutHostPermission()) {
-                List<ShortcutInfo> found = launcher.getShortcuts(new LauncherApps.ShortcutQuery()
-                        .setPackage(app.getPackageName()).setActivity(app)
-                        .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST |
-                                LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC),android.os.Process.myUserHandle());
-                if (found != null) {
-                    List<ShortcutInfo> enabled = new ArrayList<>();
-                    for (ShortcutInfo item : found)
-                        if (item.isEnabled() && !TextUtils.isEmpty(item.getShortLabel())) enabled.add(item);
-                    enabled.sort(Comparator.comparingInt(ShortcutInfo::getRank));
-                    return enabled;
-                }
-            }
-        } catch (RuntimeException ignored) { /* Host permission can change. */ }
-        return Collections.emptyList();
-    }
-
-    void show(View anchor, List<ShortcutInfo> shortcuts) {
-        if (!shortcuts.isEmpty()) divider();
-        for (ShortcutInfo item : shortcuts) {
-            action(item.getShortLabel().toString(), () -> {
-                try {
-                    launcher.startShortcut(item,null,null);
-                } catch (RuntimeException e) {
-                    Toast.makeText(home,"Shortcut unavailable",Toast.LENGTH_SHORT).show();
-                }
-            });
-        }
+    void show(View anchor) {
         Rect area = new Rect();
         anchor.getWindowVisibleDisplayFrame(area);
         area.inset(dp(8),dp(8));
         if (area.isEmpty()) return;
         int[] point = new int[2];
         anchor.getLocationOnScreen(point);
-        int width = Math.min(dp(232),area.width());
+        int width = Math.min(dp(236),area.width());
         rows.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
         int height = Math.min(rows.getMeasuredHeight(),area.height());
