@@ -1,6 +1,6 @@
 # Still Home
 
-Still Home 1.2 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
+Still Home 1.3 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.

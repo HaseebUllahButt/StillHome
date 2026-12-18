@@ -16,10 +16,13 @@ final class Icons {
     private File dir;
     private final LruCache<String,Bitmap> memory;
 
+    volatile int disk, renders;
+
     Icons(Context context, int size) {
         this.context = context;
         this.size = size;
-        memory = new LruCache<>(Math.max(1, 8*1024*1024/(size*size*4)));
+        long budget = Math.min(24L*1024*1024, Runtime.getRuntime().maxMemory()/16);
+        memory = new LruCache<>((int)Math.max(1, budget/(size*size*4L)));
     }
 
     Bitmap peek(String key) { return memory.get(key); }
@@ -47,6 +50,7 @@ final class Icons {
         File file = new File(dir,key);
         if (files.remove(file)) {
             files.add(file);
+            disk++;
             bitmap = BitmapFactory.decodeFile(file.getPath());
             if (bitmap != null && bitmap.getWidth()==size && bitmap.getHeight()==size) {
                 bitmap.prepareToDraw();
@@ -54,11 +58,14 @@ final class Icons {
                 return bitmap;
             }
         }
+        renders++;
         PackageManager pm = context.getPackageManager();
         try {
             bitmap = render(pm.getActivityIcon(component));
         } catch (PackageManager.NameNotFoundException | RuntimeException ex) {
-            return render(pm.getDefaultActivityIcon());
+            bitmap = render(pm.getDefaultActivityIcon());
+            memory.put(key,bitmap);
+            return bitmap;
         }
         bitmap.prepareToDraw();
         memory.put(key,bitmap);

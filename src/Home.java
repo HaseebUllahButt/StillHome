@@ -43,8 +43,15 @@ public final class Home extends Activity {
     private SharedPreferences prefs;
     private volatile int generation;
     private Icons icons;
-    private final HandlerThread iconThread = new HandlerThread("icons");
-    private Handler loader;
+    // Serialize cache writes even across activity and density changes.
+    private static final Handler loader;
+    static {
+        HandlerThread thread = new HandlerThread("icons");
+        thread.start();
+        loader = new Handler(thread.getLooper());
+    }
+    private int binds, misses;
+    private final List<Runnable> completed = new ArrayList<>();
     private boolean ready;
     private final Set<String> changed = new HashSet<>();
     private float startY;
@@ -65,8 +72,9 @@ public final class Home extends Activity {
         final ComponentName component;
         final String id, label, match, key;
         final boolean system;
-        final Set<ImageView> targets = Collections.newSetFromMap(new WeakHashMap<>());
-        Runnable task;
+        final Set<Icon> targets = Collections.newSetFromMap(new WeakHashMap<>());
+        int pending;
+        StaticLayout layout;
         App(ResolveInfo info, PackageManager pm, String config) {
             component = new ComponentName(info.activityInfo.packageName, info.activityInfo.name);
             id = component.flattenToString();
@@ -87,8 +95,20 @@ public final class Home extends Activity {
         super.onCreate(state);
         Share.clean(this);
         icons = new Icons(getApplicationContext(),dp(48));
-        iconThread.start();
-        loader = new Handler(iconThread.getLooper());
+        Display display = getDisplay();
+        if (display != null) {
+            Display.Mode current = display.getMode();
+            for (Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && Math.abs(mode.getRefreshRate()-90f) < .5f) {
+                    WindowManager.LayoutParams params = getWindow().getAttributes();
+                    params.preferredDisplayModeId = mode.getModeId();
+                    getWindow().setAttributes(params);
+                    break;
+                }
+            }
+        }
         worker.execute(() -> {
             SharedPreferences store = getSharedPreferences("home", MODE_PRIVATE);
             String saved = store.getString("pins",null);
@@ -180,6 +200,11 @@ public final class Home extends Activity {
         menu.setOnClickListener(v -> settings());
         bar.addView(menu,dp(52),MATCH_PARENT);
         drawer.addView(bar,MATCH_PARENT,dp(54));
+        TextView sample = new TextView(this);
+        sample.setTextSize(12);
+        labelPaint = new TextPaint(sample.getPaint());
+        labelPaint.setColor(sample.getCurrentTextColor());
+        cellHeight = dp(11)+dp(46)+dp(13)+sample.getLineHeight()*2+dp(10);
         grid = new GridView(this);
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setColumnWidth(dp(80));
@@ -196,35 +221,62 @@ public final class Home extends Activity {
         filter();
     }
 
+    private TextPaint labelPaint;
+    private int cellHeight;
+
+    // Fixed geometry keeps bitmap deliveries out of layout.
+    private class Icon extends View {
+        Bitmap bitmap;
+        final Rect bounds = new Rect();
+        Icon() { super(Home.this); }
+        protected void onSizeChanged(int w,int h,int oldW,int oldH) {
+            int side = Math.min(dp(48),w-dp(8));
+            int x=(w-side)/2, y=(h-side)/2;
+            bounds.set(x,y,x+side,y+side);
+        }
+        protected void onDraw(Canvas canvas) {
+            if (bitmap != null) canvas.drawBitmap(bitmap,null,bounds,iconPaint);
+        }
+    }
+
+    private final Paint iconPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    private final class Cell extends Icon {
+        protected void onMeasure(int width,int height) {
+            setMeasuredDimension(MeasureSpec.getSize(width),cellHeight);
+        }
+        protected void onSizeChanged(int w,int h,int oldW,int oldH) {
+            int x=(w-dp(46))/2;
+            bounds.set(x,dp(11),x+dp(46),dp(11)+dp(46));
+        }
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            App app = (App)getTag();
+            int width = Math.max(1,getWidth()-2*dp(3));
+            if (app.layout == null || app.layout.getWidth()!=width) {
+                app.layout = StaticLayout.Builder.obtain(app.label,0,app.label.length(),labelPaint,width)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
+                        .setEllipsize(TextUtils.TruncateAt.END).build();
+            }
+            canvas.save();
+            canvas.translate(dp(3),bounds.bottom+dp(6));
+            app.layout.draw(canvas);
+            canvas.restore();
+        }
+    }
+
     private final BaseAdapter adapter = new BaseAdapter() {
         public int getCount(){ return results.size(); }
         public App getItem(int i){ return results.get(i); }
         public long getItemId(int i){ return i; }
         public View getView(int i, View recycled, ViewGroup parent) {
-            LinearLayout cell = (LinearLayout)recycled;
-            if (cell == null) {
-                cell = new LinearLayout(Home.this);
-                cell.setOrientation(LinearLayout.VERTICAL);
-                cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                cell.setPadding(dp(3),dp(11),dp(3),dp(13));
-                cell.addView(new ImageView(Home.this),dp(46),dp(46));
-                TextView name = new TextView(Home.this);
-                name.setTextSize(12);
-                name.setHeight(name.getLineHeight()*2 + dp(10));
-                name.setMaxLines(2);
-                name.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
-                name.setGravity(Gravity.CENTER_HORIZONTAL);
-                name.setPadding(0,dp(6),0,0);
-                name.setEllipsize(TextUtils.TruncateAt.END);
-                cell.addView(name,MATCH_PARENT,WRAP_CONTENT);
-            }
+            Cell cell = recycled == null ? new Cell() : (Cell)recycled;
             App app = getItem(i);
-            if (cell.getTag()==app) return cell;
-            cell.setTag(app);
-            bind((ImageView)cell.getChildAt(0),app);
-            TextView name = (TextView)cell.getChildAt(1);
-            name.setText(app.label);
-            cell.setContentDescription(app.label);
+            if (cell.getTag()!=app) {
+                bind(cell,app);
+                cell.setContentDescription(app.label);
+                cell.invalidate();
+            }
             return cell;
         }
     };
@@ -303,6 +355,9 @@ public final class Home extends Activity {
                     save();
                 }
                 if (!early) drawDock();
+                // FIFO order puts the first screen immediately after the dock.
+                for (String id : pins) request(apps.get(id));
+                for (App app : list) request(app);
                 this.query = null;
                 filter();
             });
@@ -321,39 +376,67 @@ public final class Home extends Activity {
         }
     }
 
-    private void bind(ImageView image, App app) {
-        App old = (App) image.getTag();
+    private void bind(Icon image, App app) {
+        App old = (App)image.getTag();
         if (old == app) return;
-        if (old != null) {
-            old.targets.remove(image);
-            if (old.targets.isEmpty() && old.task != null) {
-                loader.removeCallbacks(old.task);
-                old.task = null;
-            }
-        }
+        if (old != null) old.targets.remove(image);
         image.setTag(app);
-        Bitmap cached = icons.peek(app.key);
-        image.setImageBitmap(cached);
-        if (cached == null) {
+        image.bitmap = icons.peek(app.key);
+        binds++;
+        if (image.bitmap == null) {
+            misses++;
             app.targets.add(image);
-            request(app,image.getParent()==dock || drawer.isShown());
+            if (changed.isEmpty()) request(app);
         }
     }
 
-    private void request(App app, boolean urgent) {
-        if (app.task != null) return;
-        Runnable task = () -> {
+    private void request(App app) {
+        int version = generation;
+        if (app.pending == version) return;
+        Bitmap cached = icons.peek(app.key);
+        if (cached != null) {
+            deliver(app,cached);
+            return;
+        }
+        app.pending = version;
+        loader.post(() -> {
+            if (version != generation) return;
             Bitmap bitmap = icons.load(app.key,app.component);
-            main.post(() -> {
-                app.task = null;
-                for (ImageView image : app.targets)
-                    if (image.getTag()==app) image.setImageBitmap(bitmap);
-                app.targets.clear();
-            });
-        };
-        app.task = task;
-        if (urgent && changed.isEmpty()) loader.postAtFrontOfQueue(task);
-        else loader.post(task);
+            if (version != generation) return;
+            synchronized (completed) {
+                if (completed.isEmpty()) main.postDelayed(this::flush,12);
+                completed.add(() -> {
+                    if (version != generation || apps.get(app.id)!=app) return;
+                    app.pending = 0;
+                    deliver(app,bitmap);
+                });
+            }
+        });
+    }
+
+    private void flush() {
+        synchronized (completed) {
+            for (Runnable update : completed) update.run();
+            completed.clear();
+        }
+    }
+
+    private void deliver(App app,Bitmap bitmap) {
+        if (app.targets.isEmpty()) return;
+        for (Icon image : app.targets) {
+            if (image.getTag()!=app) continue;
+            image.bitmap = bitmap;
+            image.invalidate();
+        }
+        app.targets.clear();
+    }
+
+    @Override public void dump(String prefix, java.io.FileDescriptor fd, java.io.PrintWriter out, String[] args) {
+        super.dump(prefix,fd,out,args);
+        int count = 0;
+        for (App app : apps.values()) if (icons.peek(app.key)!=null) count++;
+        out.println(prefix+"StillIcons apps="+apps.size()+" ready="+count+" disk="+icons.disk
+                +" renders="+icons.renders+" binds="+binds+" misses="+misses+" pins="+pins.size());
     }
 
     private void save() {
@@ -366,9 +449,8 @@ public final class Home extends Activity {
             App app = apps.get(pins.get(i));
             if (i<dock.getChildCount() && dock.getChildAt(i).getTag()==app) continue;
             if (i<dock.getChildCount()) dock.removeViewAt(i);
-            ImageView icon = new ImageView(this);
+            Icon icon = new Icon();
             icon.setContentDescription(app.label);
-            icon.setPadding(dp(4),dp(10),dp(4),dp(10));
             icon.setOnClickListener(v -> launch(app));
             icon.setOnLongClickListener(v -> { options(app,v); return true; });
             dock.addView(icon,i,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
@@ -408,11 +490,8 @@ public final class Home extends Activity {
     private void options(App app, View anchor) {
         swipe = false;
         dismissMenu();
-        ImageView image = anchor instanceof ImageView ? (ImageView)anchor :
-                (ImageView)((ViewGroup)anchor).getChildAt(0);
-        Drawable icon = image.getDrawable();
-        AppMenu panel = new AppMenu(this,app.label,icon instanceof BitmapDrawable ?
-                ((BitmapDrawable)icon).getBitmap() : icons.peek(app.key));
+        Bitmap bitmap = ((Icon)anchor).bitmap;
+        AppMenu panel = new AppMenu(this,app.label,bitmap != null ? bitmap : icons.peek(app.key));
         menu = panel;
         int pos = pins.indexOf(app.id);
         if (pos<0) {
@@ -470,9 +549,8 @@ public final class Home extends Activity {
         drawer.setVisibility(View.VISIBLE);
         drawer.requestFocus();
         drawer.setTranslationY(dp(24));
-        drawer.setAlpha(0);
         opening = true;
-        drawer.animate().alpha(1).translationY(0).setDuration(115).withEndAction(this::finishOpening).start();
+        drawer.animate().translationY(0).setDuration(115).withEndAction(this::finishOpening).start();
     }
 
     private void finishOpening() {
@@ -492,6 +570,7 @@ public final class Home extends Activity {
 
         search.clearFocus();
         drawer.animate().cancel();
+        drawer.setTranslationY(0);
         bottom.setVisibility(View.VISIBLE);
         drawer.setVisibility(View.INVISIBLE);
         finishOpening();
@@ -531,7 +610,7 @@ public final class Home extends Activity {
         ++generation;
         unregisterReceiver(changes);
         worker.shutdownNow();
-        iconThread.quit();
+
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
