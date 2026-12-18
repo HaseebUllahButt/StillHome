@@ -49,6 +49,7 @@ final class Icons {
             files.add(file);
             bitmap = BitmapFactory.decodeFile(file.getPath());
             if (bitmap != null && bitmap.getWidth()==size && bitmap.getHeight()==size) {
+                bitmap.prepareToDraw();
                 memory.put(key,bitmap);
                 return bitmap;
             }
@@ -59,6 +60,7 @@ final class Icons {
         } catch (PackageManager.NameNotFoundException | RuntimeException ex) {
             return render(pm.getDefaultActivityIcon());
         }
+        bitmap.prepareToDraw();
         memory.put(key,bitmap);
         if (!files.contains(file) && files.size() >= 192) {
             File oldest = files.iterator().next();

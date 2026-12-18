@@ -1,5 +1,6 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.stillhome" android:versionCode="2" android:versionName="1.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.stillhome" android:versionCode="3" android:versionName="1.2">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
@@ -7,6 +8,8 @@
         </intent>
     </queries>
     <application android:enableOnBackInvokedCallback="false" android:label="Still Home" android:icon="@drawable/home" android:theme="@style/Home" android:allowBackup="false">
+        <provider android:name=".ShareProvider" android:authorities="dev.stillhome.share"
+            android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name=".Home" android:exported="true" android:launchMode="singleTask"
             android:stateNotNeeded="true" android:excludeFromRecents="true" android:taskAffinity=""
             android:windowSoftInputMode="adjustResize|stateAlwaysHidden">

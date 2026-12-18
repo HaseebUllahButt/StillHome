@@ -1,15 +1,26 @@
 # Still Home
 
-Still Home uses the Android 11 or later system wallpaper and requests no permissions.
+Still Home 1.2 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.
 3. Swipe up or tap the arrow to see apps. Tap search to type. Press Back or Home to return.
-4. Hold an app for pin controls or app info. Move pins left or right. The dock holds five apps.
+4. Hold an app in the dock, app list or search results. Lift your finger, then tap an action.
+5. Pin up to five apps. Move pins left or right. **Remove from home** keeps the app installed.
+6. Use **App info** for system controls. **Uninstall** asks Android to confirm removal of a user app.
+7. Tap an app shortcut if the app and Android offer one. Set Still Home as the default home app to enable shortcuts.
 
-On first use the dock starts with the two specified Helm apps, Muse and Rekhta when available.
-It fills gaps with common apps, then other installed apps. Later installs appear only in the drawer.
-Removing a pin leaves the app installed. Hold the wallpaper to open the system wallpaper picker.
+On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Later installs appear in the drawer. Hold the wallpaper to change it.
+
+## Sharing
+
+Tap **Share** and choose a format. Android lets you pick the recipient.
+
+- Play Store installs and WhatsApp offer a store link. The listing must still be available to the recipient.
+- A single APK is the app installer. A ZIP contains all installed APKs for a split app. It needs a split installer.
+- Still Home skips private browser shortcuts and system app files. It shares no saved app data.
+- File access is read-only and expires after one hour. Still Home clears expired copies while running or on its next start.
+
 
 ## Local build
 
@@ -19,17 +30,10 @@ Use the existing ~/.android/debug.keystore with the standard Android debug passw
 Run `./build.sh` to build, sign and verify `build/StillHome.apk`. The script replaces the build folder.
 Use the same key for updates. The script does not install or publish anything.
 
-## Test limits
+## Local sharing test
 
-A read-only Android 11 test emulator ran at 1080 × 2460.
-Temporary apps used the four requested package names. Another test app offered a second home screen.
-Checks covered dock order, drawer gestures, typed search, install, replacement, uninstall, pin changes, process restart, launch, Back, Home and switching launchers.
-Home screenshots matched before and after installation.
-
-On Android 13, swipes from the wallpaper and a dock icon opened the same full app list.
-A temporary test keyboard stayed hidden until a tap on Search.
-After a search, pressing Home and reopening the drawer cleared the filter and hid the keyboard.
-
-The test images lacked the phone wallpaper, normal system bars and stock keyboard.
-Tests could not confirm the Urdu line, real icons, app info screen or wallpaper picker.
-No physical phone, XOS or Redmi test ran.
+Use a disposable emulator with Still Home as the default launcher. Run `bash tests/share/build.sh`.
+Install `build/share-test/reader.apk` and `single.apk`. Use `-i com.android.vending` for the single app to test the link.
+Use `adb install-multiple` for `multi.apk` and `split.apk` together. Always select the emulator with `-s`.
+Search for Probe APK and Probe Bundle. Try **Test shortcut**. Share each format to **Read Probe** only.
+Look for PASS on screen. The receiver checks the link, read access, file names and file contents against the installed apps.

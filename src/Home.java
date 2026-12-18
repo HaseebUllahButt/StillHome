@@ -1,6 +1,7 @@
 package dev.stillhome;
 
 import android.app.*;
+import android.app.admin.DevicePolicyManager;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.*;
@@ -34,6 +35,11 @@ public final class Home extends Activity {
     private GridView grid;
     private TextView empty;
     private AlertDialog dialog;
+    private AppMenu menu;
+    private final Share share = new Share();
+    private boolean opening, refreshPending;
+    private String query;
+    private final ExecutorService shortcuts = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private volatile int generation;
     private Icons icons;
@@ -48,6 +54,7 @@ public final class Home extends Activity {
             if (Intent.ACTION_PACKAGE_REMOVED.equals(event.getAction())
                     && event.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
             String pkg = event.getData().getSchemeSpecificPart();
+            dismissMenu();
             changed.add(pkg);
             loader.post(() -> icons.invalidate(pkg));
             reload();
@@ -57,8 +64,9 @@ public final class Home extends Activity {
     private static class App {
         final ComponentName component;
         final String id, label, match, key;
+        final boolean system;
         final Set<ImageView> targets = Collections.newSetFromMap(new WeakHashMap<>());
-        boolean loading;
+        Runnable task;
         App(ResolveInfo info, PackageManager pm, String config) {
             component = new ComponentName(info.activityInfo.packageName, info.activityInfo.name);
             id = component.flattenToString();
@@ -66,6 +74,7 @@ public final class Home extends Activity {
             String pkg = component.getPackageName();
             match = (label + "\n" + pkg).toLowerCase(Locale.ROOT);
             ApplicationInfo ai = info.activityInfo.applicationInfo;
+            system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
             String identity = id + "|" + ai.sourceDir + "|" + new java.io.File(ai.sourceDir).lastModified() + "|"
                     + info.getIconResource() + "|" + config;
             key = pkg + "_i_" + UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -76,6 +85,7 @@ public final class Home extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        Share.clean(this);
         icons = new Icons(getApplicationContext(),dp(48));
         iconThread.start();
         loader = new Handler(iconThread.getLooper());
@@ -119,7 +129,7 @@ public final class Home extends Activity {
         bottom.addView(dock,MATCH_PARENT,dp(68));
         root.addView(bottom,new FrameLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT,Gravity.BOTTOM));
         drawer = new LinearLayout(this);
-        drawer.setVisibility(View.GONE);
+        drawer.setVisibility(View.INVISIBLE);
         root.addView(drawer,MATCH_PARENT,MATCH_PARENT);
         root.postOnAnimation(() -> {
             if (!isDestroyed() && search == null) makeDrawer();
@@ -137,7 +147,7 @@ public final class Home extends Activity {
         drawer.setOrientation(LinearLayout.VERTICAL);
         drawer.setPadding(dp(12),dp(18),dp(12),0);
         drawer.setBackgroundColor(0xff101819);
-        drawer.setVisibility(View.GONE);
+        drawer.setVisibility(View.INVISIBLE);
         drawer.setFocusableInTouchMode(true);
         LinearLayout bar = new LinearLayout(this);
         GradientDrawable pill = new GradientDrawable();
@@ -177,7 +187,7 @@ public final class Home extends Activity {
         grid.setClipToPadding(false);
         grid.setAdapter(adapter);
         grid.setOnItemClickListener((p,v,i,id) -> launch(results.get(i)));
-        grid.setOnItemLongClickListener((p,v,i,id) -> { options(results.get(i)); return true; });
+        grid.setOnItemLongClickListener((p,v,i,id) -> { options(results.get(i),v); return true; });
         drawer.addView(grid,MATCH_PARENT,MATCH_PARENT);
         empty = new TextView(this);
         empty.setGravity(Gravity.CENTER);
@@ -199,9 +209,9 @@ public final class Home extends Activity {
                 cell.setPadding(dp(3),dp(11),dp(3),dp(13));
                 cell.addView(new ImageView(Home.this),dp(46),dp(46));
                 TextView name = new TextView(Home.this);
-                name.setTextSize(13);
+                name.setTextSize(12);
                 name.setHeight(name.getLineHeight()*2 + dp(10));
-                name.setAutoSizeTextTypeUniformWithConfiguration(11,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                name.setMaxLines(2);
                 name.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
                 name.setGravity(Gravity.CENTER_HORIZONTAL);
                 name.setPadding(0,dp(6),0,0);
@@ -209,9 +219,10 @@ public final class Home extends Activity {
                 cell.addView(name,MATCH_PARENT,WRAP_CONTENT);
             }
             App app = getItem(i);
+            if (cell.getTag()==app) return cell;
+            cell.setTag(app);
             bind((ImageView)cell.getChildAt(0),app);
             TextView name = (TextView)cell.getChildAt(1);
-            name.setMaxLines(app.label.contains(" ") ? 2 : 1);
             name.setText(app.label);
             cell.setContentDescription(app.label);
             return cell;
@@ -221,6 +232,9 @@ public final class Home extends Activity {
     private void filter() {
         if (search == null) return;
         String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        if (q.equals(query)) return;
+        if (opening && !search.hasFocus()) { refreshPending = true; return; }
+        query = q;
         results.clear();
         for (App app : apps.values())
             if (q.isEmpty() || app.match.contains(q)) results.add(app);
@@ -289,10 +303,8 @@ public final class Home extends Activity {
                     save();
                 }
                 if (!early) drawDock();
+                this.query = null;
                 filter();
-                android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
-                int count = Math.max(1,(screen.widthPixels-dp(24))/dp(80)) * (screen.heightPixels/dp(108));
-                for (int i=0;i<Math.min(count,list.size());i++) request(list.get(i),false);
             });
         });
     }
@@ -311,28 +323,35 @@ public final class Home extends Activity {
 
     private void bind(ImageView image, App app) {
         App old = (App) image.getTag();
-        if (old != null) old.targets.remove(image);
+        if (old == app) return;
+        if (old != null) {
+            old.targets.remove(image);
+            if (old.targets.isEmpty() && old.task != null) {
+                loader.removeCallbacks(old.task);
+                old.task = null;
+            }
+        }
         image.setTag(app);
         Bitmap cached = icons.peek(app.key);
         image.setImageBitmap(cached);
         if (cached == null) {
             app.targets.add(image);
-            request(app,drawer.isShown());
+            request(app,image.getParent()==dock || drawer.isShown());
         }
     }
 
     private void request(App app, boolean urgent) {
-        if (app.loading || (app.targets.isEmpty() && icons.peek(app.key) != null)) return;
-        app.loading = true;
+        if (app.task != null) return;
         Runnable task = () -> {
             Bitmap bitmap = icons.load(app.key,app.component);
             main.post(() -> {
-                app.loading = false;
+                app.task = null;
                 for (ImageView image : app.targets)
                     if (image.getTag()==app) image.setImageBitmap(bitmap);
                 app.targets.clear();
             });
         };
+        app.task = task;
         if (urgent && changed.isEmpty()) loader.postAtFrontOfQueue(task);
         else loader.post(task);
     }
@@ -342,47 +361,82 @@ public final class Home extends Activity {
     }
 
     private void drawDock() {
-        dock.removeAllViews();
         if (pins.removeIf(id -> !apps.containsKey(id))) save();
-        for (String id : pins) {
-            App app = apps.get(id);
+        for (int i=0; i<pins.size(); i++) {
+            App app = apps.get(pins.get(i));
+            if (i<dock.getChildCount() && dock.getChildAt(i).getTag()==app) continue;
+            if (i<dock.getChildCount()) dock.removeViewAt(i);
             ImageView icon = new ImageView(this);
             icon.setContentDescription(app.label);
             icon.setPadding(dp(4),dp(10),dp(4),dp(10));
             icon.setOnClickListener(v -> launch(app));
-            icon.setOnLongClickListener(v -> { options(app); return true; });
+            icon.setOnLongClickListener(v -> { options(app,v); return true; });
+            dock.addView(icon,i,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
             bind(icon,app);
-            dock.addView(icon,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
         }
+        while (dock.getChildCount()>pins.size()) dock.removeViewAt(pins.size());
     }
 
-    private void options(App app) {
-        ArrayList<String> actions = new ArrayList<>();
-        int pos = pins.indexOf(app.id);
-        if (pos < 0) actions.add("Pin to home");
-        else {
-            if (pos>0) actions.add("Move left");
-            if (pos<pins.size()-1) actions.add("Move right");
-            actions.add("Remove from home");
+    private void editPin(App app, int pos, Runnable change) {
+        if (apps.get(app.id)!=app || pins.indexOf(app.id)!=pos) return;
+        change.run();
+        save();
+        drawDock();
+    }
+
+    private void dismissMenu() {
+        if (menu != null) menu.dismiss();
+        menu = null;
+    }
+
+    private boolean canUninstall(String pkg) {
+        try {
+            UserManager users = getSystemService(UserManager.class);
+            if (users.hasUserRestriction(UserManager.DISALLOW_UNINSTALL_APPS)
+                    || users.hasUserRestriction(UserManager.DISALLOW_APPS_CONTROL)) return false;
+            DevicePolicyManager policy = getSystemService(DevicePolicyManager.class);
+            List<ComponentName> admins = policy == null ? null : policy.getActiveAdmins();
+            if (admins != null)
+                for (ComponentName admin : admins)
+                    if (pkg.equals(admin.getPackageName())) return false;
+        } catch (SecurityException ignored) {
+            // Android enforces any other restrictions during confirmation.
         }
-        actions.add("App info");
-        choose(app.label,actions.toArray(new String[0]),i -> {
-            if (!apps.containsKey(app.id) || pins.indexOf(app.id) != pos) return;
-            switch (actions.get(i)) {
-                case "Pin to home":
-                    if (pins.size() >= LIMIT) { toast("Remove a pin first"); return; }
-                    pins.add(app.id);
-                    break;
-                case "Move left": Collections.swap(pins,pos,pos-1); break;
-                case "Move right": Collections.swap(pins,pos,pos+1); break;
-                case "Remove from home": pins.remove(app.id); break;
-                default:
-                    start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package",app.component.getPackageName(),null)));
-                    return;
-            }
-            save();
-            drawDock();
+        return true;
+    }
+
+    private void options(App app, View anchor) {
+        swipe = false;
+        dismissMenu();
+        ImageView image = anchor instanceof ImageView ? (ImageView)anchor :
+                (ImageView)((ViewGroup)anchor).getChildAt(0);
+        Drawable icon = image.getDrawable();
+        AppMenu panel = new AppMenu(this,app.label,icon instanceof BitmapDrawable ?
+                ((BitmapDrawable)icon).getBitmap() : icons.peek(app.key));
+        menu = panel;
+        int pos = pins.indexOf(app.id);
+        if (pos<0) {
+            panel.action("Pin to home", () -> {
+                if (pins.size()>=LIMIT) toast("Remove a pin first");
+                else editPin(app,pos,() -> pins.add(app.id));
+            });
+        } else {
+            panel.action("Remove from home", () -> editPin(app,pos,() -> pins.remove(pos)));
+            if (pos>0) panel.action("Move left", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos-1)));
+            if (pos<pins.size()-1) panel.action("Move right", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos+1)));
+        }
+        String pkg = app.component.getPackageName();
+        Uri uri = Uri.fromParts("package",pkg,null);
+        panel.action("App info", () -> start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,uri)));
+        panel.action("Share", () -> share.show(this,pkg));
+        shortcuts.execute(() -> {
+            boolean uninstall = !app.system && canUninstall(pkg);
+            List<ShortcutInfo> list = panel.shortcuts(app.component);
+            main.post(() -> {
+                if (menu!=panel || !anchor.isShown() || apps.get(app.id)!=app || anchor.getTag()!=app) return;
+                if (uninstall) panel.action("Uninstall", () -> start(new Intent(Intent.ACTION_DELETE,uri)));
+                panel.show(anchor,list);
+            });
         });
     }
 
@@ -417,22 +471,36 @@ public final class Home extends Activity {
         drawer.requestFocus();
         drawer.setTranslationY(dp(24));
         drawer.setAlpha(0);
-        drawer.animate().alpha(1).translationY(0).setDuration(115).start();
+        opening = true;
+        drawer.animate().alpha(1).translationY(0).setDuration(115).withEndAction(this::finishOpening).start();
+    }
+
+    private void finishOpening() {
+        opening = false;
+        if (refreshPending) {
+            refreshPending = false;
+            filter();
+        }
     }
 
     private void close() {
+        dismissMenu();
+        share.dismiss();
         if (dialog != null) dialog.dismiss();
         if (!drawer.isShown()) return;
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
-        if (search.length()!=0) search.setText("");
+
         search.clearFocus();
         drawer.animate().cancel();
         bottom.setVisibility(View.VISIBLE);
-        drawer.setVisibility(View.GONE);
+        drawer.setVisibility(View.INVISIBLE);
+        finishOpening();
+        if (search.length()!=0) search.setText("");
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         if (e.getActionMasked()==MotionEvent.ACTION_DOWN) {
+            dismissMenu();
             startY=e.getY();
             swipe=!drawer.isShown();
         } else if (swipe && e.getActionMasked()==MotionEvent.ACTION_MOVE && startY-e.getY()>dp(42)) {
@@ -449,7 +517,16 @@ public final class Home extends Activity {
 
     @Override public void onBackPressed() { close(); }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); close(); }
+    @Override protected void onPause() {
+        dismissMenu();
+        share.dismiss();
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        dismissMenu();
+        share.dismiss();
+        shortcuts.shutdownNow();
         if (dialog != null) dialog.dismiss();
         ++generation;
         unregisterReceiver(changes);
