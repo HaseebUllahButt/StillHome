@@ -24,10 +24,20 @@ public final class SquareButton extends AccessibilityService {
     };
 
     static boolean on() { return active != null; }
+    // True when the button worked before and nobody turned it off. A crash or a forced stop leaves this set.
+    static boolean lost(Context context) {
+        return active == null && context.getSharedPreferences("home",MODE_PRIVATE).getBoolean("square",false);
+    }
+
+    private void remember(boolean on) {
+        getSharedPreferences("home",MODE_PRIVATE).edit().putBoolean("square",on).apply();
+    }
+
     static void refresh() { if (active != null) active.place(); }
 
     @Override protected void onServiceConnected() {
         active = this;
+        remember(true);
         windows = getSystemService(WindowManager.class);
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -105,6 +115,10 @@ public final class SquareButton extends AccessibilityService {
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
         place();
+    }
+    @Override public boolean onUnbind(Intent intent) {
+        remember(false);
+        return super.onUnbind(intent);
     }
     @Override public void onDestroy() {
         if (active == this) {

@@ -1069,6 +1069,17 @@ public final class Home extends Activity {
         return true;
     }
 
+    private boolean warned;
+    // Android gives the service a moment to connect after a restart, so check late.
+    private final Runnable checkSquare = () -> {
+        if (shown != this || warned || !SquareButton.lost(this) || (dialog != null && dialog.isShowing())) return;
+        warned = true;
+        dialog = new AlertDialog.Builder(this).setTitle("The square button stopped")
+                .setMessage("Android turned it off. Open settings and find Still Home. Turn it off if it is on, then turn it on.")
+                .setPositiveButton("Open settings",(d,i) -> start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNegativeButton("Not now",null).show();
+    };
+
     private void recents() {
         recentAllowed = Recents.allowed(this);
         if (recentAllowed) {
@@ -1351,6 +1362,8 @@ public final class Home extends Activity {
         recentAllowed = Recents.allowed(this);
         checkApps();
         shown = this;
+        main.removeCallbacks(checkSquare);
+        main.postDelayed(checkSquare,4000);
         if (squareAt != 0 && SystemClock.uptimeMillis()-squareAt < 3000) main.post(this::recents);
         squareAt = 0;
     }
