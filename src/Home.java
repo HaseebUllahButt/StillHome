@@ -59,7 +59,7 @@ public final class Home extends Activity {
     private final List<Runnable> completed = new ArrayList<>();
     private boolean ready;
     private final Set<String> changed = new HashSet<>();
-    private enum Touch { CHILD, OPEN, PULL, DRAG, HELD, CARRY, CONSUME }
+    private enum Touch { CHILD, OPEN, RAISE, PULL, DRAG, HELD, CARRY, CONSUME }
     private Touch touch = Touch.CHILD;
     private float startX, startY;
     private int slop;
@@ -1000,14 +1000,26 @@ public final class Home extends Activity {
 
     private void open() {
         if (drawer.isShown()) return;
+        raise();
+        settle(false);
+    }
+
+    // Shows the app list just below the screen, ready to follow the finger.
+    private void raise() {
         checkApps();
         if (search == null) makeDrawer();
-        front.setVisibility(View.INVISIBLE);
+        opening = true;
+        drawer.setTranslationY(root.getHeight());
         drawer.setVisibility(View.VISIBLE);
         drawer.requestFocus();
-        drawer.setTranslationY(dp(24));
-        opening = true;
-        drawer.animate().translationY(0).setDuration(115).withEndAction(this::finishOpening).start();
+    }
+
+    // A short finger movement brings the list all the way up.
+    private int reach() { return Math.min(root.getHeight(),dp(420)); }
+
+    private void follow(float y) {
+        float part = Math.max(0,Math.min(1,(startY-y)/reach()));
+        drawer.setTranslationY(root.getHeight()*(1-part));
     }
 
     private void finishOpening() {
@@ -1050,19 +1062,22 @@ public final class Home extends Activity {
                 .withEndAction(() -> {
                     settling = false;
                     if (dismiss) close();
-                    else front.setVisibility(View.INVISIBLE);
+                    else {
+                        front.setVisibility(View.INVISIBLE);
+                        finishOpening();
+                    }
                 }).start();
     }
 
     private void stopMotion() {
         drawer.animate().cancel();
         endCarry();
-        if (opening) finishOpening();
-        if (closing) close();
+        if (closing || touch == Touch.RAISE) close();
         else if (settling || touch == Touch.DRAG) {
             settling = false;
             drawer.setTranslationY(0);
             front.setVisibility(View.INVISIBLE);
+            finishOpening();
         }
         resetTouch();
     }
@@ -1092,8 +1107,12 @@ public final class Home extends Activity {
             startY = e.getY();
             if (!drawer.isShown()) {
                 touch = Touch.OPEN;
+                velocity = VelocityTracker.obtain();
                 // A quick reverse swipe can reopen without tapping a newly exposed pin.
-                if (interrupted) return true;
+                if (interrupted) {
+                    velocity.addMovement(e);
+                    return true;
+                }
             } else {
                 int[] location = new int[2];
                 grid.getLocationInWindow(location);
@@ -1107,6 +1126,7 @@ public final class Home extends Activity {
         if (velocity != null) velocity.addMovement(e);
         if (action == MotionEvent.ACTION_POINTER_DOWN && touch != Touch.CONSUME) {
             if (touch == Touch.DRAG) settle(false);
+            else if (touch == Touch.RAISE) settle(true);
             else if (touch == Touch.CARRY) endCarry();
             else cancelChild(e);
             touch = Touch.CONSUME;
@@ -1121,18 +1141,19 @@ public final class Home extends Activity {
                 cancelChild(e);
                 touch = Touch.DRAG;
                 front.setVisibility(View.VISIBLE);
-            } else if (touch == Touch.OPEN && dy < -dp(42)) {
+            } else if (touch == Touch.OPEN && dy < -slop) {
                 cancelChild(e);
-                touch = Touch.CONSUME;
-                open();
+                touch = Touch.RAISE;
+                raise();
             }
         }
         if (touch == Touch.HELD && action == MotionEvent.ACTION_MOVE
                 && Math.hypot(e.getX()-startX,dy) > slop) pickUp(e);
         else if (touch == Touch.CARRY && action == MotionEvent.ACTION_MOVE) carry(e);
+        if (touch == Touch.RAISE && action != MotionEvent.ACTION_CANCEL) follow(e.getY());
         if (touch == Touch.DRAG && action == MotionEvent.ACTION_MOVE)
             drawer.setTranslationY(Math.max(0,dy-slop));
-        boolean consumed = touch == Touch.DRAG || touch == Touch.CARRY || touch == Touch.CONSUME;
+        boolean consumed = touch == Touch.DRAG || touch == Touch.RAISE || touch == Touch.CARRY || touch == Touch.CONSUME;
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (touch == Touch.DRAG) {
                 velocity.computeCurrentVelocity(1000);
@@ -1142,6 +1163,13 @@ public final class Home extends Activity {
                 if (speed == 0 && elapsed < 140) speed = dy*1000f/elapsed;
                 settle(action == MotionEvent.ACTION_UP && (dy >= dp(122)
                         || (dy >= dp(28) && speed >= dp(850))));
+            } else if (touch == Touch.RAISE) {
+                velocity.computeCurrentVelocity(1000);
+                long elapsed = Math.max(1,e.getEventTime()-e.getDownTime());
+                float speed = velocity.getYVelocity();
+                if (speed == 0 && elapsed < 140) speed = dy*1000f/elapsed;
+                boolean up = speed <= -dp(300) || (-dy >= reach()*.3f && speed < dp(300));
+                settle(action == MotionEvent.ACTION_CANCEL || !up);
             } else if (touch == Touch.CARRY) {
                 if (action == MotionEvent.ACTION_UP) putDown();
                 else endCarry();
