@@ -16,6 +16,13 @@
     <application android:enableOnBackInvokedCallback="false" android:label="Still Home" android:icon="@drawable/home" android:theme="@style/Home" android:allowBackup="false">
         <provider android:name=".ShareProvider" android:authorities="dev.stillhome.share"
             android:exported="false" android:grantUriPermissions="true"/>
+        <service android:name=".SquareButton" android:exported="true" android:label="Still Home"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/square"/>
+        </service>
         <activity android:name=".Home" android:exported="true" android:launchMode="singleTask"
             android:stateNotNeeded="true" android:excludeFromRecents="true" android:taskAffinity="" android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize|stateAlwaysHidden">

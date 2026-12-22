@@ -1051,8 +1051,23 @@ public final class Home extends Activity {
         page.arrange(true);
     }
 
-    // The visible home screen.
+    // The visible home screen, and the time of a square button press made in another app.
     private static Home shown;
+    private static long squareAt;
+
+    // Returns false when the phone must first go to the home screen, which then opens the list.
+    static boolean pressSquare() {
+        if (shown == null) {
+            squareAt = SystemClock.uptimeMillis();
+            return false;
+        }
+        Home home = shown;
+        boolean open = home.recent.isShown();
+        home.stopMotion();
+        home.close();
+        if (!open) home.recents();
+        return true;
+    }
 
     private void recents() {
         recentAllowed = Recents.allowed(this);
@@ -1097,8 +1112,16 @@ public final class Home extends Activity {
 
     private void settings() {
         touch = Touch.CHILD;
-        choose("Still Home",new String[]{"Wallpaper","Choose home app (switch to XOS)"}, i ->
-            start(new Intent(i==0 ? Intent.ACTION_SET_WALLPAPER : Settings.ACTION_HOME_SETTINGS)));
+        boolean right = prefs != null && prefs.getBoolean("squareRight",false);
+        String square = !SquareButton.on() ? "Make the square button work"
+                : right ? "Square button is on the left" : "Square button is on the right";
+        choose("Still Home",new String[]{"Wallpaper","Choose home app (switch to XOS)",square}, i -> {
+            if (i == 2 && SquareButton.on()) {
+                prefs.edit().putBoolean("squareRight",!right).apply();
+                SquareButton.refresh();
+            } else start(new Intent(i==0 ? Intent.ACTION_SET_WALLPAPER : i==1 ? Settings.ACTION_HOME_SETTINGS
+                    : Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        });
     }
 
     private void toast(String msg) { Toast.makeText(this,msg,Toast.LENGTH_SHORT).show(); }
@@ -1328,6 +1351,8 @@ public final class Home extends Activity {
         recentAllowed = Recents.allowed(this);
         checkApps();
         shown = this;
+        if (squareAt != 0 && SystemClock.uptimeMillis()-squareAt < 3000) main.post(this::recents);
+        squareAt = 0;
     }
     @Override protected void onPause() {
         if (shown == this) shown = null;
