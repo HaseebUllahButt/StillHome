@@ -1,13 +1,31 @@
 # Still Home
 
-Still Home 1.5 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
+Still Home 1.6 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.
-3. Swipe up or tap the arrow to see apps. Tap search to type. Pull down from the search bar or the top of the list, or press Back or Home to return.
-4. Hold an app in the dock, app list or search results. Lift your finger, then tap an action.
-5. Pin up to five apps. Move pins left or right. **Remove from home** keeps the app installed.
-6. Use **App info** for system controls. **Uninstall** asks Android to confirm removal of a user app.
+3. Swipe up to pull up all apps. The list follows your finger. Swipe down on it to close it, or press Back or Home.
+4. Tap search to type an app name.
+5. Hold an app to see its actions. Lift your finger, then tap one.
+
+## Moving apps
+
+Hold an app, then drag it without lifting your finger.
+
+- Drag along the bottom bar to change the order. The other apps make room.
+- Drag between the bottom bar and the home screen. An app dropped on another app swaps with it.
+- Drag out of the app list to place an app. The bottom bar holds five apps.
+- Drag to **Remove** at the top to take an app off the home screen. It stays installed.
+- Drag to **Uninstall** to remove a user app from the phone. Android asks you to confirm.
+
+## Recent apps
+
+Tap the recent apps button above the bottom bar, or swipe up from the bottom bar and stop halfway.
+The phone shows its open apps. Swipe one up to close it.
+
+Android asks for permission the first time. Turn on Still Home under **Accessibility**.
+If the switch is blocked, open **App info**, tap ⋮, then **Allow restricted settings**.
+Still Home uses this only to open the recent apps screen. It cannot read your screen.
 
 On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Still Home checks for new and removed apps when you return home or open the app list. Hold the wallpaper to change it.
 
