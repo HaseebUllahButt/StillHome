@@ -1,6 +1,6 @@
 # Still Home
 
-Still Home 1.6 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
+Still Home 1.7 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.
@@ -21,11 +21,18 @@ Hold an app, then drag it without lifting your finger.
 ## Recent apps
 
 Tap the recent apps button above the bottom bar, or swipe up from the bottom bar and stop halfway.
-The phone shows its open apps. Swipe one up to close it.
+Still Home shows the apps used in the last 24 hours, or since the phone started. The newest is first.
 
-Android asks for permission the first time. Turn on Still Home under **Accessibility**.
-If the switch is blocked, open **App info**, tap ⋮, then **Allow restricted settings**.
-Still Home uses this only to open the recent apps screen. It cannot read your screen.
+- Tap an app to go back to it. Swipe it up to close it.
+- Tap **Close all** to close every app in the list.
+- Android keeps an app that is still working, such as one that plays music. Android 14 and later do not let Still Home stop other apps.
+
+Android asks for permission the first time. Allow **Usage access** for Still Home. It is used only for this list.
+
+XOS turns off its square button while another launcher is the home app. To make it work, hold the wallpaper
+and tap **Make the square button work**. Turn on Still Home under **Accessibility**. It cannot read your screen.
+The button then opens the Still Home list from any app. Press it again to close the list.
+If your square button is on the right, choose that in the same menu. This works while the phone is upright.
 
 On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Still Home checks for new and removed apps when you return home or open the app list. Hold the wallpaper to change it.
 
