@@ -173,6 +173,13 @@ public final class Home extends Activity {
         arrow.setOnClickListener(v -> open());
         FrameLayout tools = new FrameLayout(this);
         tools.addView(arrow,new FrameLayout.LayoutParams(dp(80),dp(48),Gravity.CENTER));
+        ImageView recent = new ImageView(this);
+        recent.setImageResource(R.drawable.recents);
+        recent.setScaleType(ImageView.ScaleType.CENTER);
+        recent.setBackground(AppMenu.feedback(dp(24)));
+        recent.setContentDescription("Recent apps");
+        recent.setOnClickListener(v -> recents());
+        tools.addView(recent,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.END));
         bottom.addView(tools,MATCH_PARENT,dp(48));
         dock = new Dock();
         bottom.addView(dock,MATCH_PARENT,dp(68));
@@ -974,6 +981,21 @@ public final class Home extends Activity {
         page.arrange(true);
     }
 
+    private void recents() {
+        if (Recents.on()) {
+            if (!Recents.show()) toast("Unavailable on this device");
+            return;
+        }
+        dialog = new AlertDialog.Builder(this).setTitle("Turn on recent apps")
+                .setMessage("Android needs your permission once. Open settings, find Still Home and turn it on. "
+                        + "Then you can see your open apps here and swipe them up to close them.\n\n"
+                        + "If the switch is blocked, tap App info, then ⋮, then Allow restricted settings.")
+                .setPositiveButton("Open settings",(d,i) -> start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNeutralButton("App info",(d,i) -> start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package",getPackageName(),null))))
+                .setNegativeButton("Not now",null).show();
+    }
+
     private void choose(String title,String[] names,java.util.function.IntConsumer selected) {
         dialog = new AlertDialog.Builder(this).setTitle(title)
                 .setItems(names,(d,i) -> selected.accept(i)).show();
@@ -1014,12 +1036,32 @@ public final class Home extends Activity {
         drawer.requestFocus();
     }
 
+    private float lastY, restY;
+    private boolean fromBar;
+
     // A short finger movement brings the list all the way up.
     private int reach() { return Math.min(root.getHeight(),dp(420)); }
 
+    // Stopping halfway through a swipe from the bottom bar opens the recent apps.
+    private final Runnable rest = () -> {
+        float up = startY-lastY;
+        if (touch != Touch.RAISE || up < dp(40) || up > reach()*.7f) return;
+        root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        close();
+        resetTouch();
+        touch = Touch.CONSUME;
+        recents();
+    };
+
     private void follow(float y) {
+        lastY = y;
         float part = Math.max(0,Math.min(1,(startY-y)/reach()));
         drawer.setTranslationY(root.getHeight()*(1-part));
+        if (fromBar && Recents.on() && Math.abs(y-restY) > dp(6)) {
+            restY = y;
+            main.removeCallbacks(rest);
+            main.postDelayed(rest,250);
+        }
     }
 
     private void finishOpening() {
@@ -1084,6 +1126,7 @@ public final class Home extends Activity {
 
     private void resetTouch() {
         touch = Touch.CHILD;
+        main.removeCallbacks(rest);
         if (velocity != null) {
             velocity.recycle();
             velocity = null;
@@ -1108,6 +1151,7 @@ public final class Home extends Activity {
             if (!drawer.isShown()) {
                 touch = Touch.OPEN;
                 velocity = VelocityTracker.obtain();
+                fromBar = inside(page,startX,startY)[1] >= page.getHeight();
                 // A quick reverse swipe can reopen without tapping a newly exposed pin.
                 if (interrupted) {
                     velocity.addMovement(e);
@@ -1144,6 +1188,7 @@ public final class Home extends Activity {
             } else if (touch == Touch.OPEN && dy < -slop) {
                 cancelChild(e);
                 touch = Touch.RAISE;
+                restY = startY;
                 raise();
             }
         }
