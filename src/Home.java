@@ -33,7 +33,7 @@ public final class Home extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
-    private LinearLayout front, drawer;
+    private LinearLayout front, drawer, zones;
     private Dock dock;
     private Page page;
     private EditText search;
@@ -59,7 +59,7 @@ public final class Home extends Activity {
     private final List<Runnable> completed = new ArrayList<>();
     private boolean ready;
     private final Set<String> changed = new HashSet<>();
-    private enum Touch { CHILD, OPEN, PULL, DRAG, CONSUME }
+    private enum Touch { CHILD, OPEN, PULL, DRAG, HELD, CARRY, CONSUME }
     private Touch touch = Touch.CHILD;
     private float startX, startY;
     private int slop;
@@ -181,6 +181,18 @@ public final class Home extends Activity {
         drawer = new LinearLayout(this);
         drawer.setVisibility(View.INVISIBLE);
         root.addView(drawer,MATCH_PARENT,MATCH_PARENT);
+        zones = new LinearLayout(this);
+        zones.setVisibility(View.GONE);
+        zones.setPadding(dp(8),dp(8),dp(8),0);
+        for (int i=0; i<2; i++) {
+            TextView zone = new TextView(this);
+            zone.setGravity(Gravity.CENTER);
+            zone.setTextSize(15);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0,dp(56),1);
+            size.setMargins(dp(4),0,dp(4),0);
+            zones.addView(zone,size);
+        }
+        root.addView(zones,MATCH_PARENT,WRAP_CONTENT);
         root.postOnAnimation(() -> {
             if (!isDestroyed() && search == null) makeDrawer();
         });
@@ -253,7 +265,7 @@ public final class Home extends Activity {
         grid.setSelector(AppMenu.feedback(dp(16)));
         grid.setAdapter(adapter);
         grid.setOnItemClickListener((p,v,i,id) -> launch(results.get(i)));
-        grid.setOnItemLongClickListener((p,v,i,id) -> { options(results.get(i),v); return true; });
+        grid.setOnItemLongClickListener((p,v,i,id) -> { hold(results.get(i),v); return true; });
         LinearLayout.LayoutParams gridSize = new LinearLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT);
         gridSize.topMargin = dp(6);
         drawer.addView(grid,gridSize);
@@ -331,6 +343,7 @@ public final class Home extends Activity {
         // Fills the center of the icon. Returns false for an app without a place.
         abstract boolean spot(String id,float[] point);
         abstract Collection<String> ids();
+        abstract boolean hides(String id);
         abstract Icon create();
 
         Icon find(String id) {
@@ -350,7 +363,7 @@ public final class Home extends Activity {
                 Icon icon = create();
                 icon.setContentDescription(app.label);
                 icon.setOnClickListener(v -> launch(app));
-                icon.setOnLongClickListener(v -> { options(app,v); return true; });
+                icon.setOnLongClickListener(v -> { hold(app,v); return true; });
                 addView(icon);
                 bind(icon,app);
             }
@@ -362,10 +375,12 @@ public final class Home extends Activity {
             for (int i=0; i<getChildCount(); i++) {
                 Icon icon = (Icon)getChildAt(i);
                 String id = ((App)icon.getTag()).id;
+                boolean hidden = id.equals(landing) || hides(id);
+                icon.setAlpha(hidden ? 0 : 1);
                 if (icon.getWidth() == 0 || !spot(id,point)) continue;
                 float x = point[0]-icon.bounds.exactCenterX(), y = point[1]-icon.bounds.exactCenterY();
                 icon.animate().cancel();
-                if (animate && icon.placed)
+                if (animate && icon.placed && !hidden)
                     icon.animate().translationX(x).translationY(y).setDuration(150).start();
                 else {
                     icon.setTranslationX(x);
@@ -391,35 +406,68 @@ public final class Home extends Activity {
     }
 
     private final class Dock extends Board {
+        // The slot kept open under a dragged app, or -1.
+        int gap = -1;
         int childWidth(int width) { return width/LIMIT; }
         int childHeight(int height) { return height; }
         Collection<String> ids() { return pins; }
         Icon create() { return new Icon(); }
+        boolean hides(String id) {
+            return carrying() && id.equals(held.id) && (origin == dock || gap >= 0);
+        }
+        List<String> others() {
+            List<String> list = new ArrayList<>(pins);
+            if (held != null) list.remove(held.id);
+            return list;
+        }
         boolean spot(String id,float[] point) {
-            int slot = pins.indexOf(id), count = pins.size();
+            List<String> shown = new ArrayList<>(pins);
+            shown.removeIf(this::hides);
+            int slot = shown.indexOf(id), count = shown.size();
+            if (gap >= 0) {
+                count++;
+                if (slot >= gap) slot++;
+            }
             if (slot < 0) return false;
             point[0] = (slot+.5f)*getWidth()/count;
             point[1] = getHeight()/2f;
             return true;
         }
+        int slotAt(float x) {
+            int count = others().size();
+            if (count >= LIMIT) return -1;
+            return Math.max(0,Math.min(count,(int)(x*(count+1)/getWidth())));
+        }
     }
 
     private final class Page extends Board {
         private static final int COLUMNS = 4;
+        private final Paint highlight = new Paint(Paint.ANTI_ALIAS_FLAG);
         // The keyboard can shrink this view, so keep the full height.
         private int tall;
+        int mark = -1;
+        Page() {
+            setWillNotDraw(false);
+            highlight.setColor(0x40ffffff);
+        }
         int rows() { return Math.max(1,tall/cellHeight); }
         int size() { return rows()*COLUMNS; }
         int childWidth(int width) { return width/COLUMNS; }
         int childHeight(int height) { return cellHeight; }
         Collection<String> ids() { return desk.values(); }
         Icon create() { return new Tile(); }
+        boolean hides(String id) { return carrying() && origin == page && id.equals(held.id); }
         boolean spot(String id,float[] point) {
             int cell = cellOf(id);
             if (cell < 0) return false;
             point[0] = (cell%COLUMNS+.5f)*getWidth()/COLUMNS;
             point[1] = (cell/COLUMNS+.5f)*tall/rows()-cellHeight/2f+dp(11)+dp(46)/2f;
             return true;
+        }
+        int cellAt(float x,float y) {
+            int column = Math.max(0,Math.min(COLUMNS-1,(int)(x*COLUMNS/getWidth())));
+            int row = Math.max(0,Math.min(rows()-1,(int)(y*rows()/tall)));
+            return row*COLUMNS+column;
         }
         // Finds the free cell closest to the wanted one, or -1 on a full page.
         int free(int wanted) {
@@ -443,6 +491,12 @@ public final class Home extends Activity {
         protected void onMeasure(int width,int height) {
             tall = Math.max(tall,MeasureSpec.getSize(height));
             super.onMeasure(width,height);
+        }
+        protected void onDraw(Canvas canvas) {
+            if (mark < 0) return;
+            float w = getWidth()/(float)COLUMNS, h = tall/(float)rows();
+            float x = mark%COLUMNS*w, y = mark/COLUMNS*h;
+            canvas.drawRoundRect(x+dp(4),y+dp(4),x+w-dp(4),y+h-dp(4),dp(18),dp(18),highlight);
         }
     }
 
@@ -744,11 +798,180 @@ public final class Home extends Activity {
         policyChecks.execute(() -> {
             boolean uninstall = !app.system && canUninstall(pkg);
             main.post(() -> {
+                if (held==app) {
+                    removable = uninstall;
+                    if (carrying()) labelZones();
+                }
                 if (menu!=panel || !anchor.isShown() || apps.get(app.id)!=app || anchor.getTag()!=app) return;
                 if (uninstall) panel.action(R.drawable.uninstall, "Uninstall", () -> start(new Intent(Intent.ACTION_DELETE,uri)));
                 panel.show(anchor);
             });
         });
+    }
+
+    // Holding an app opens its menu. Moving the finger after that picks the app up.
+    private void hold(App app, View view) {
+        endCarry();
+        options(app,view);
+        held = app;
+        origin = view.getParent();
+        removable = false;
+        touch = Touch.HELD;
+    }
+
+    private App held;
+    private ViewParent origin;
+    private boolean removable;
+    private Icon ghost;
+    // The app whose icon is still moving to its new place.
+    private String landing;
+    private enum Drop { NONE, DOCK, PAGE, REMOVE, UNINSTALL }
+    private Drop drop = Drop.NONE;
+    private int dropAt;
+
+    private boolean carrying() { return touch == Touch.CARRY; }
+
+    private void labelZones() {
+        TextView remove = (TextView)zones.getChildAt(0), uninstall = (TextView)zones.getChildAt(1);
+        remove.setText(origin == dock || origin == page ? "Remove" : "Cancel");
+        uninstall.setText("Uninstall");
+        uninstall.setVisibility(removable ? View.VISIBLE : View.GONE);
+        paintZone(remove,drop == Drop.REMOVE,0xff2f6f5e);
+        paintZone(uninstall,drop == Drop.UNINSTALL,0xff9c3b34);
+    }
+
+    private void paintZone(TextView zone, boolean active, int color) {
+        GradientDrawable pill = new GradientDrawable();
+        pill.setCornerRadius(dp(28));
+        pill.setColor(active ? color : 0xe6202c2c);
+        zone.setBackground(pill);
+        zone.setTextColor(Color.WHITE);
+    }
+
+    private void pickUp(MotionEvent e) {
+        cancelChild(e);
+        dismissMenu();
+        close();
+        touch = Touch.CARRY;
+        drop = Drop.NONE;
+        ghost = new Icon();
+        ghost.bitmap = icons.peek(held.key);
+        ghost.setScaleX(1.2f);
+        ghost.setScaleY(1.2f);
+        root.addView(ghost,dp(64),dp(64));
+        labelZones();
+        zones.setVisibility(View.VISIBLE);
+        dock.arrange(true);
+        page.arrange(true);
+        carry(e);
+    }
+
+    private float[] inside(View view, float x, float y) {
+        int[] at = new int[2];
+        view.getLocationInWindow(at);
+        return new float[]{x-at[0],y-at[1]};
+    }
+
+    private void carry(MotionEvent e) {
+        float[] finger = inside(root,e.getX(),e.getY());
+        ghost.setTranslationX(finger[0]-dp(32));
+        ghost.setTranslationY(finger[1]-dp(32));
+        Drop next;
+        int at = 0;
+        if (zones.getHeight() > 0 && finger[1] < zones.getHeight()) {
+            next = removable && finger[0] > root.getWidth()/2f ? Drop.UNINSTALL : Drop.REMOVE;
+        } else if (inside(dock,e.getX(),e.getY())[1] >= -dp(16)) {
+            next = Drop.DOCK;
+            at = dock.slotAt(inside(dock,e.getX(),e.getY())[0]);
+        } else {
+            next = Drop.PAGE;
+            float[] point = inside(page,e.getX(),e.getY());
+            at = page.cellAt(point[0],point[1]);
+        }
+        if (next == drop && at == dropAt) return;
+        if (drop != Drop.NONE) root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        drop = next;
+        dropAt = at;
+        dock.gap = next == Drop.DOCK ? at : -1;
+        dock.arrange(true);
+        page.mark = next == Drop.PAGE ? at : -1;
+        page.invalidate();
+        labelZones();
+    }
+
+    // Returns the board that shows the app after the drop, or null when it left the home screen.
+    private Board place() {
+        String id = held.id;
+        Board back = origin == dock ? dock : origin == page ? page : null;
+        if (drop == Drop.DOCK) {
+            if (dropAt < 0) { toast("The bottom bar is full"); return back; }
+            if (origin == page) desk.values().remove(id);
+            pins.remove(id);
+            pins.add(Math.min(dropAt,pins.size()),id);
+            return dock;
+        }
+        if (drop == Drop.PAGE) {
+            int from = cellOf(id), to = dropAt, slot = origin == dock ? pins.indexOf(id) : -1;
+            if (from == to && slot < 0) return page;
+            String other = from == to ? null : desk.get(to);
+            if (from >= 0) desk.remove(from);
+            if (other != null) {
+                if (from >= 0) desk.put(from,other);
+                else if (slot >= 0 && !pins.contains(other)) pins.add(slot,other);
+                else to = page.free(to);
+            }
+            if (to < 0) { toast("The home screen is full"); return back; }
+            desk.put(to,id);
+            if (slot >= 0) pins.remove(id);
+            return page;
+        }
+        if (drop == Drop.REMOVE) {
+            if (origin == dock) pins.remove(id);
+            else if (origin == page) desk.values().remove(id);
+            return null;
+        }
+        if (drop == Drop.UNINSTALL)
+            start(new Intent(Intent.ACTION_DELETE,Uri.fromParts("package",held.component.getPackageName(),null)));
+        return back;
+    }
+
+    private void putDown() {
+        if (apps.get(held.id)!=held) { endCarry(); return; }
+        Board target = place();
+        save();
+        landing = target == null ? null : held.id;
+        dock.gap = page.mark = -1;
+        page.invalidate();
+        zones.setVisibility(View.GONE);
+        touch = Touch.CONSUME;
+        held = null;
+        drawHome();
+        ViewPropertyAnimator motion = ghost.animate().setDuration(150).withEndAction(this::endCarry);
+        float[] point = new float[2];
+        if (target != null && target.spot(landing,point)) {
+            int[] at = new int[2], base = new int[2];
+            target.getLocationInWindow(at);
+            root.getLocationInWindow(base);
+            motion.translationX(at[0]-base[0]+point[0]-dp(32)).translationY(at[1]-base[1]+point[1]-dp(32))
+                    .scaleX(1).scaleY(1);
+        } else motion.alpha(0).scaleX(.6f).scaleY(.6f);
+        motion.start();
+    }
+
+    // Clears any drag. Without putDown() first, every app stays where it was.
+    private void endCarry() {
+        if (touch == Touch.CARRY) touch = Touch.CONSUME;
+        held = null;
+        if (ghost == null) return;
+        ghost.animate().cancel();
+        root.removeView(ghost);
+        ghost = null;
+        landing = null;
+        dock.gap = page.mark = -1;
+        page.invalidate();
+        zones.setVisibility(View.GONE);
+        dock.arrange(true);
+        page.arrange(true);
     }
 
     private void choose(String title,String[] names,java.util.function.IntConsumer selected) {
@@ -833,6 +1056,7 @@ public final class Home extends Activity {
 
     private void stopMotion() {
         drawer.animate().cancel();
+        endCarry();
         if (opening) finishOpening();
         if (closing) close();
         else if (settling || touch == Touch.DRAG) {
@@ -883,6 +1107,7 @@ public final class Home extends Activity {
         if (velocity != null) velocity.addMovement(e);
         if (action == MotionEvent.ACTION_POINTER_DOWN && touch != Touch.CONSUME) {
             if (touch == Touch.DRAG) settle(false);
+            else if (touch == Touch.CARRY) endCarry();
             else cancelChild(e);
             touch = Touch.CONSUME;
         }
@@ -902,7 +1127,12 @@ public final class Home extends Activity {
                 open();
             }
         }
-        boolean consumed = touch == Touch.DRAG || touch == Touch.CONSUME;
+        if (touch == Touch.HELD && action == MotionEvent.ACTION_MOVE
+                && Math.hypot(e.getX()-startX,dy) > slop) pickUp(e);
+        else if (touch == Touch.CARRY && action == MotionEvent.ACTION_MOVE) carry(e);
+        if (touch == Touch.DRAG && action == MotionEvent.ACTION_MOVE)
+            drawer.setTranslationY(Math.max(0,dy-slop));
+        boolean consumed = touch == Touch.DRAG || touch == Touch.CARRY || touch == Touch.CONSUME;
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (touch == Touch.DRAG) {
                 velocity.computeCurrentVelocity(1000);
@@ -912,6 +1142,9 @@ public final class Home extends Activity {
                 if (speed == 0 && elapsed < 140) speed = dy*1000f/elapsed;
                 settle(action == MotionEvent.ACTION_UP && (dy >= dp(122)
                         || (dy >= dp(28) && speed >= dp(850))));
+            } else if (touch == Touch.CARRY) {
+                if (action == MotionEvent.ACTION_UP) putDown();
+                else endCarry();
             }
             resetTouch();
         }
