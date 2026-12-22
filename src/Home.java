@@ -36,6 +36,8 @@ public final class Home extends Activity {
     private LinearLayout front, drawer, zones;
     private Dock dock;
     private Page page;
+    private Recents recent;
+    private boolean recentAllowed;
     private EditText search;
     private GridView grid;
     private TextView empty;
@@ -192,13 +194,13 @@ public final class Home extends Activity {
         arrow.setOnClickListener(v -> open());
         FrameLayout tools = new FrameLayout(this);
         tools.addView(arrow,new FrameLayout.LayoutParams(dp(80),dp(48),Gravity.CENTER));
-        ImageView recent = new ImageView(this);
-        recent.setImageResource(R.drawable.recents);
-        recent.setScaleType(ImageView.ScaleType.CENTER);
-        recent.setBackground(AppMenu.feedback(dp(24)));
-        recent.setContentDescription("Recent apps");
-        recent.setOnClickListener(v -> recents());
-        tools.addView(recent,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.END));
+        ImageView button = new ImageView(this);
+        button.setImageResource(R.drawable.recents);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setBackground(AppMenu.feedback(dp(24)));
+        button.setContentDescription("Recent apps");
+        button.setOnClickListener(v -> recents());
+        tools.addView(button,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.END));
         bottom.addView(tools,MATCH_PARENT,dp(48));
         dock = new Dock();
         bottom.addView(dock,MATCH_PARENT,dp(68));
@@ -219,6 +221,8 @@ public final class Home extends Activity {
             zones.addView(zone,size);
         }
         root.addView(zones,MATCH_PARENT,WRAP_CONTENT);
+        recent = new Recents(this);
+        root.addView(recent,MATCH_PARENT,MATCH_PARENT);
         root.postOnAnimation(() -> {
             if (!isDestroyed() && search == null) makeDrawer();
         });
@@ -1047,19 +1051,43 @@ public final class Home extends Activity {
         page.arrange(true);
     }
 
+    // The visible home screen.
+    private static Home shown;
+
     private void recents() {
-        if (Recents.on()) {
-            if (!Recents.show()) toast("Unavailable on this device");
+        recentAllowed = Recents.allowed(this);
+        if (recentAllowed) {
+            worker.execute(() -> {
+                List<String> packages = Recents.packages(this);
+                main.post(() -> showRecents(packages));
+            });
             return;
         }
         dialog = new AlertDialog.Builder(this).setTitle("Turn on recent apps")
-                .setMessage("Android needs your permission once. Open settings, find Still Home and turn it on. "
-                        + "Then you can see your open apps here and swipe them up to close them.\n\n"
-                        + "If the switch is blocked, tap App info, then ⋮, then Allow restricted settings.")
-                .setPositiveButton("Open settings",(d,i) -> start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
-                .setNeutralButton("App info",(d,i) -> start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package",getPackageName(),null))))
+                .setMessage("Android needs your permission once. Open settings, find Still Home and allow usage access. "
+                        + "Then you can see your open apps here and swipe them up to close them.")
+                .setPositiveButton("Open settings",(d,i) -> start(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)))
                 .setNegativeButton("Not now",null).show();
+    }
+
+    private void showRecents(List<String> packages) {
+        if (shown != this || drawer.isShown() || carrying()) return;
+        List<App> open = new ArrayList<>();
+        for (String pkg : packages)
+            for (App app : apps.values()) if (pkg.equals(app.component.getPackageName())) {
+                open.add(app);
+                break;
+            }
+        front.setVisibility(View.INVISIBLE);
+        recent.show(open);
+    }
+
+    void recentsHidden() { front.setVisibility(View.VISIBLE); }
+
+    View icon(App app) {
+        Icon icon = new Icon();
+        bind(icon,app);
+        return icon;
     }
 
     private void choose(String title,String[] names,java.util.function.IntConsumer selected) {
@@ -1080,7 +1108,7 @@ public final class Home extends Activity {
         catch (ActivityNotFoundException | SecurityException e) { toast("Unavailable on this device"); }
     }
 
-    private void launch(App app) {
+    void launch(App app) {
         close();
         start(Intent.makeMainActivity(app.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
@@ -1123,7 +1151,7 @@ public final class Home extends Activity {
         lastY = y;
         float part = Math.max(0,Math.min(1,(startY-y)/reach()));
         drawer.setTranslationY(root.getHeight()*(1-part));
-        if (fromBar && Recents.on() && Math.abs(y-restY) > dp(6)) {
+        if (fromBar && recentAllowed && Math.abs(y-restY) > dp(6)) {
             restY = y;
             main.removeCallbacks(rest);
             main.postDelayed(rest,250);
@@ -1142,6 +1170,7 @@ public final class Home extends Activity {
         dismissMenu();
         share.dismiss();
         if (dialog != null) dialog.dismiss();
+        recent.hide();
         if (!drawer.isShown()) return;
         hideKeyboard();
         closing = settling = false;
@@ -1208,6 +1237,8 @@ public final class Home extends Activity {
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
+        // The recent apps screen handles its own swipes once the opening gesture ends.
+        if (recent.isShown() && touch != Touch.CONSUME) return super.dispatchTouchEvent(e);
         if (action == MotionEvent.ACTION_DOWN) {
             dismissMenu();
             boolean interrupted = closing;
@@ -1294,11 +1325,15 @@ public final class Home extends Activity {
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); stopMotion(); close(); }
     @Override protected void onResume() {
         super.onResume();
+        recentAllowed = Recents.allowed(this);
         checkApps();
+        shown = this;
     }
     @Override protected void onPause() {
+        if (shown == this) shown = null;
         stopMotion();
         dismissMenu();
+        recent.hide();
         share.dismiss();
         super.onPause();
     }
