@@ -26,11 +26,16 @@ public final class Home extends Activity {
     };
     private static final int LIMIT = 5;
     private final List<String> pins = new ArrayList<>();
+    // Home screen cell number to app. Cells count across, then down.
+    private final TreeMap<Integer,String> desk = new TreeMap<>();
     private final Map<String,App> apps = new LinkedHashMap<>();
     private final ArrayList<App> results = new ArrayList<>();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private LinearLayout bottom, dock, drawer;
+    private FrameLayout root;
+    private LinearLayout front, drawer;
+    private Dock dock;
+    private Page page;
     private EditText search;
     private GridView grid;
     private TextView empty;
@@ -118,17 +123,34 @@ public final class Home extends Activity {
         worker.execute(() -> {
             SharedPreferences store = getSharedPreferences("home", MODE_PRIVATE);
             String saved = store.getString("pins",null);
+            String placed = store.getString("desk","");
             main.post(() -> {
                 if (isDestroyed()) return;
                 prefs = store;
                 if (saved != null && !saved.isEmpty()) Collections.addAll(pins, saved.split("\n"));
+                for (String line : placed.split("\n")) {
+                    int gap = line.indexOf(' ');
+                    if (gap > 0) desk.put(Integer.parseInt(line.substring(0,gap)),line.substring(gap+1));
+                }
                 reload();
             });
         });
-        FrameLayout root = new FrameLayout(this);
+        TextView sample = new TextView(this);
+        sample.setTextSize(13);
+        labelPaint = new TextPaint(sample.getPaint());
+        labelPaint.setColor(0xffe4efed);
+        deskPaint = new TextPaint(labelPaint);
+        deskPaint.setColor(Color.WHITE);
+        deskPaint.setShadowLayer(dp(3),0,1,0xcc000000);
+        cellHeight = dp(11)+dp(46)+dp(8)+sample.getLineHeight()*2+dp(9);
+        root = new FrameLayout(this);
         root.setOnLongClickListener(v -> { settings(); return true; });
         root.setContentDescription("Home settings");
-        bottom = new LinearLayout(this);
+        front = new LinearLayout(this);
+        front.setOrientation(LinearLayout.VERTICAL);
+        page = new Page();
+        front.addView(page,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
+        LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setGravity(Gravity.CENTER);
         bottom.setPadding(dp(8),0,dp(8),dp(12));
@@ -149,11 +171,13 @@ public final class Home extends Activity {
         };
         arrow.setContentDescription("All apps");
         arrow.setOnClickListener(v -> open());
-        bottom.addView(arrow,dp(80),dp(48));
-        dock = new LinearLayout(this);
-        dock.setGravity(Gravity.CENTER);
+        FrameLayout tools = new FrameLayout(this);
+        tools.addView(arrow,new FrameLayout.LayoutParams(dp(80),dp(48),Gravity.CENTER));
+        bottom.addView(tools,MATCH_PARENT,dp(48));
+        dock = new Dock();
         bottom.addView(dock,MATCH_PARENT,dp(68));
-        root.addView(bottom,new FrameLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT,Gravity.BOTTOM));
+        front.addView(bottom,MATCH_PARENT,WRAP_CONTENT);
+        root.addView(front,MATCH_PARENT,MATCH_PARENT);
         drawer = new LinearLayout(this);
         drawer.setVisibility(View.INVISIBLE);
         root.addView(drawer,MATCH_PARENT,MATCH_PARENT);
@@ -221,11 +245,6 @@ public final class Home extends Activity {
         menu.setOnClickListener(v -> settings());
         bar.addView(menu,dp(52),MATCH_PARENT);
         drawer.addView(bar,MATCH_PARENT,dp(54));
-        TextView sample = new TextView(this);
-        sample.setTextSize(13);
-        labelPaint = new TextPaint(sample.getPaint());
-        labelPaint.setColor(0xffe4efed);
-        cellHeight = dp(11)+dp(46)+dp(8)+sample.getLineHeight()*2+dp(9);
         grid = new GridView(this);
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setColumnWidth(dp(80));
@@ -245,12 +264,13 @@ public final class Home extends Activity {
         filter();
     }
 
-    private TextPaint labelPaint;
+    private TextPaint labelPaint, deskPaint;
     private int cellHeight;
 
     // Fixed geometry keeps bitmap deliveries out of layout.
     private class Icon extends View {
         Bitmap bitmap;
+        boolean placed;
         final Rect bounds = new Rect();
         Icon() { super(Home.this); }
         protected void onSizeChanged(int w,int h,int oldW,int oldH) {
@@ -265,7 +285,7 @@ public final class Home extends Activity {
 
     private final Paint iconPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    private final class Cell extends Icon {
+    private class Cell extends Icon {
         protected void onMeasure(int width,int height) {
             setMeasuredDimension(MeasureSpec.getSize(width),cellHeight);
         }
@@ -277,16 +297,159 @@ public final class Home extends Activity {
             super.onDraw(canvas);
             App app = (App)getTag();
             int width = Math.max(1,getWidth()-2*dp(3));
-            if (app.layout == null || app.layout.getWidth()!=width) {
-                app.layout = StaticLayout.Builder.obtain(app.label,0,app.label.length(),labelPaint,width)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
-                        .setEllipsize(TextUtils.TruncateAt.END).build();
-            }
+            StaticLayout text = label(app,width);
             canvas.save();
             canvas.translate(dp(3),bounds.bottom+dp(6));
-            app.layout.draw(canvas);
+            text.draw(canvas);
             canvas.restore();
         }
+        StaticLayout label(App app,int width) {
+            if (app.layout == null || app.layout.getWidth()!=width) app.layout = lines(app,width,labelPaint);
+            return app.layout;
+        }
+        final StaticLayout lines(App app,int width,TextPaint paint) {
+            return StaticLayout.Builder.obtain(app.label,0,app.label.length(),paint,width)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
+                    .setEllipsize(TextUtils.TruncateAt.END).build();
+        }
+    }
+
+    // A home screen app. Its label needs a shadow to stay readable on the wallpaper.
+    private final class Tile extends Cell {
+        private StaticLayout text;
+        StaticLayout label(App app,int width) {
+            if (text == null || text.getWidth()!=width) text = lines(app,width,deskPaint);
+            return text;
+        }
+    }
+
+    // Children keep a fixed size. Only their translation changes, so moves never need a layout.
+    private abstract class Board extends ViewGroup {
+        Board() { super(Home.this); }
+        abstract int childWidth(int width);
+        abstract int childHeight(int height);
+        // Fills the center of the icon. Returns false for an app without a place.
+        abstract boolean spot(String id,float[] point);
+        abstract Collection<String> ids();
+        abstract Icon create();
+
+        Icon find(String id) {
+            for (int i=0; i<getChildCount(); i++) {
+                Icon icon = (Icon)getChildAt(i);
+                if (((App)icon.getTag()).id.equals(id)) return icon;
+            }
+            return null;
+        }
+        void sync() {
+            for (int i=getChildCount()-1; i>=0; i--) {
+                App app = (App)getChildAt(i).getTag();
+                if (!ids().contains(app.id) || apps.get(app.id)!=app) removeViewAt(i);
+            }
+            for (String id : ids()) if (find(id) == null) {
+                App app = apps.get(id);
+                Icon icon = create();
+                icon.setContentDescription(app.label);
+                icon.setOnClickListener(v -> launch(app));
+                icon.setOnLongClickListener(v -> { options(app,v); return true; });
+                addView(icon);
+                bind(icon,app);
+            }
+            arrange(true);
+        }
+        void arrange(boolean animate) {
+            if (getWidth() == 0) return;
+            float[] point = new float[2];
+            for (int i=0; i<getChildCount(); i++) {
+                Icon icon = (Icon)getChildAt(i);
+                String id = ((App)icon.getTag()).id;
+                if (icon.getWidth() == 0 || !spot(id,point)) continue;
+                float x = point[0]-icon.bounds.exactCenterX(), y = point[1]-icon.bounds.exactCenterY();
+                icon.animate().cancel();
+                if (animate && icon.placed)
+                    icon.animate().translationX(x).translationY(y).setDuration(150).start();
+                else {
+                    icon.setTranslationX(x);
+                    icon.setTranslationY(y);
+                }
+                icon.placed = true;
+            }
+        }
+        protected void onMeasure(int width,int height) {
+            int w = MeasureSpec.getSize(width), h = MeasureSpec.getSize(height);
+            setMeasuredDimension(w,h);
+            for (int i=0; i<getChildCount(); i++)
+                getChildAt(i).measure(MeasureSpec.makeMeasureSpec(childWidth(w),MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(childHeight(h),MeasureSpec.EXACTLY));
+        }
+        protected void onLayout(boolean resized,int l,int t,int r,int b) {
+            for (int i=0; i<getChildCount(); i++) {
+                View child = getChildAt(i);
+                child.layout(0,0,child.getMeasuredWidth(),child.getMeasuredHeight());
+            }
+            arrange(!resized);
+        }
+    }
+
+    private final class Dock extends Board {
+        int childWidth(int width) { return width/LIMIT; }
+        int childHeight(int height) { return height; }
+        Collection<String> ids() { return pins; }
+        Icon create() { return new Icon(); }
+        boolean spot(String id,float[] point) {
+            int slot = pins.indexOf(id), count = pins.size();
+            if (slot < 0) return false;
+            point[0] = (slot+.5f)*getWidth()/count;
+            point[1] = getHeight()/2f;
+            return true;
+        }
+    }
+
+    private final class Page extends Board {
+        private static final int COLUMNS = 4;
+        // The keyboard can shrink this view, so keep the full height.
+        private int tall;
+        int rows() { return Math.max(1,tall/cellHeight); }
+        int size() { return rows()*COLUMNS; }
+        int childWidth(int width) { return width/COLUMNS; }
+        int childHeight(int height) { return cellHeight; }
+        Collection<String> ids() { return desk.values(); }
+        Icon create() { return new Tile(); }
+        boolean spot(String id,float[] point) {
+            int cell = cellOf(id);
+            if (cell < 0) return false;
+            point[0] = (cell%COLUMNS+.5f)*getWidth()/COLUMNS;
+            point[1] = (cell/COLUMNS+.5f)*tall/rows()-cellHeight/2f+dp(11)+dp(46)/2f;
+            return true;
+        }
+        // Finds the free cell closest to the wanted one, or -1 on a full page.
+        int free(int wanted) {
+            int best = -1, distance = Integer.MAX_VALUE;
+            for (int cell=0; cell<size(); cell++) {
+                if (desk.containsKey(cell)) continue;
+                int across = cell%COLUMNS-wanted%COLUMNS, down = cell/COLUMNS-wanted/COLUMNS;
+                int far = across*across+down*down;
+                if (far < distance) { best = cell; distance = far; }
+            }
+            return best;
+        }
+        void arrange(boolean animate) {
+            // A larger font or display size can leave fewer rows than before.
+            if (tall > 0) for (int cell : new ArrayList<>(desk.tailMap(size()).keySet())) {
+                int spare = free(size()-1);
+                if (spare >= 0) desk.put(spare,desk.remove(cell));
+            }
+            super.arrange(animate);
+        }
+        protected void onMeasure(int width,int height) {
+            tall = Math.max(tall,MeasureSpec.getSize(height));
+            super.onMeasure(width,height);
+        }
+    }
+
+    private int cellOf(String id) {
+        for (Map.Entry<Integer,String> entry : desk.entrySet())
+            if (entry.getValue().equals(id)) return entry.getKey();
+        return -1;
     }
 
     private final BaseAdapter adapter = new BaseAdapter() {
@@ -362,6 +525,7 @@ public final class Home extends Activity {
         if (prefs == null) return;
         int version = ++generation;
         List<String> first = new ArrayList<>(pins);
+        first.addAll(desk.values());
         Map<String,App> reuse = new HashMap<>(apps);
         reuse.values().removeIf(a -> changed.contains(a.component.getPackageName()));
         boolean early = !ready && !first.isEmpty();
@@ -382,7 +546,7 @@ public final class Home extends Activity {
                     if (version != generation) return;
                     apps.clear();
                     apps.putAll(favourites);
-                    drawDock();
+                    drawHome();
                 });
             }
             ArrayList<App> list = new ArrayList<>();
@@ -412,9 +576,10 @@ public final class Home extends Activity {
                     }
                     save();
                 }
-                if (!early) drawDock();
+                drawHome();
                 // FIFO order puts the first screen immediately after the dock.
                 for (String id : pins) request(apps.get(id));
+                for (String id : desk.values()) request(apps.get(id));
                 for (App app : list) request(app);
                 this.query = null;
                 filter();
@@ -494,34 +659,34 @@ public final class Home extends Activity {
         int count = 0;
         for (App app : apps.values()) if (icons.peek(app.key)!=null) count++;
         out.println(prefix+"StillIcons apps="+apps.size()+" ready="+count+" disk="+icons.disk
-                +" renders="+icons.renders+" binds="+binds+" misses="+misses+" pins="+pins.size());
+                +" renders="+icons.renders+" binds="+binds+" misses="+misses+" pins="+pins.size()+" desk="+desk.size());
     }
 
     private void save() {
-        prefs.edit().putString("pins",TextUtils.join("\n",pins)).apply();
+        List<String> placed = new ArrayList<>();
+        desk.forEach((cell,id) -> placed.add(cell+" "+id));
+        prefs.edit().putString("pins",TextUtils.join("\n",pins))
+                .putString("desk",TextUtils.join("\n",placed)).apply();
     }
 
-    private void drawDock() {
-        if (pins.removeIf(id -> !apps.containsKey(id))) save();
-        for (int i=0; i<pins.size(); i++) {
-            App app = apps.get(pins.get(i));
-            if (i<dock.getChildCount() && dock.getChildAt(i).getTag()==app) continue;
-            if (i<dock.getChildCount()) dock.removeViewAt(i);
-            Icon icon = new Icon();
-            icon.setContentDescription(app.label);
-            icon.setOnClickListener(v -> launch(app));
-            icon.setOnLongClickListener(v -> { options(app,v); return true; });
-            dock.addView(icon,i,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
-            bind(icon,app);
-        }
-        while (dock.getChildCount()>pins.size()) dock.removeViewAt(pins.size());
+    private void drawHome() {
+        boolean gone = pins.removeIf(id -> !apps.containsKey(id));
+        gone |= desk.values().removeIf(id -> !apps.containsKey(id));
+        if (gone) save();
+        dock.sync();
+        page.sync();
     }
 
-    private void editPin(App app, int pos, Runnable change) {
-        if (apps.get(app.id)!=app || pins.indexOf(app.id)!=pos) return;
+    private void edit(App app, Runnable change) {
+        if (apps.get(app.id)!=app) return;
         change.run();
         save();
-        drawDock();
+        drawHome();
+    }
+
+    private void movePin(App app, int step) {
+        int from = pins.indexOf(app.id), to = from+step;
+        if (from >= 0 && to >= 0 && to < pins.size()) edit(app,() -> Collections.swap(pins,from,to));
     }
 
     private void dismissMenu() {
@@ -552,15 +717,25 @@ public final class Home extends Activity {
         AppMenu panel = new AppMenu(this,app.label,bitmap != null ? bitmap : icons.peek(app.key));
         menu = panel;
         int pos = pins.indexOf(app.id);
-        if (pos<0) {
-            panel.action(R.drawable.pin, "Pin to home", () -> {
-                if (pins.size()>=LIMIT) toast("Remove a pin first");
-                else editPin(app,pos,() -> pins.add(app.id));
+        boolean onDock = anchor.getParent() == dock, onPage = anchor.getParent() == page;
+        if (!onDock) {
+            if (cellOf(app.id) < 0) panel.action(R.drawable.add, "Add to home screen", () -> {
+                int cell = page.free(page.size()-Page.COLUMNS);
+                if (cell < 0) toast("The home screen is full");
+                else edit(app,() -> desk.put(cell,app.id));
             });
-        } else {
-            panel.action(R.drawable.remove, "Remove from home", () -> editPin(app,pos,() -> pins.remove(pos)));
-            if (pos>0) panel.action(R.drawable.left, "Move left", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos-1)));
-            if (pos<pins.size()-1) panel.action(R.drawable.right, "Move right", () -> editPin(app,pos,() -> Collections.swap(pins,pos,pos+1)));
+            else panel.action(R.drawable.remove, "Remove from home screen",
+                    () -> edit(app,() -> desk.values().remove(app.id)));
+        }
+        if (pos<0) {
+            panel.action(R.drawable.pin, "Add to bottom bar", () -> {
+                if (pins.size()>=LIMIT) toast("The bottom bar is full");
+                else edit(app,() -> pins.add(app.id));
+            });
+        } else if (!onPage) {
+            panel.action(R.drawable.remove, "Remove from bottom bar", () -> edit(app,() -> pins.remove(app.id)));
+            if (pos>0) panel.action(R.drawable.left, "Move left", () -> movePin(app,-1));
+            if (pos<pins.size()-1) panel.action(R.drawable.right, "Move right", () -> movePin(app,1));
         }
         String pkg = app.component.getPackageName();
         Uri uri = Uri.fromParts("package",pkg,null);
@@ -604,7 +779,7 @@ public final class Home extends Activity {
         if (drawer.isShown()) return;
         checkApps();
         if (search == null) makeDrawer();
-        bottom.setVisibility(View.INVISIBLE);
+        front.setVisibility(View.INVISIBLE);
         drawer.setVisibility(View.VISIBLE);
         drawer.requestFocus();
         drawer.setTranslationY(dp(24));
@@ -629,7 +804,7 @@ public final class Home extends Activity {
         closing = settling = false;
         drawer.animate().cancel();
         drawer.setTranslationY(0);
-        bottom.setVisibility(View.VISIBLE);
+        front.setVisibility(View.VISIBLE);
         drawer.setVisibility(View.INVISIBLE);
         finishOpening();
         if (search.length()!=0) search.setText("");
@@ -652,7 +827,7 @@ public final class Home extends Activity {
                 .withEndAction(() -> {
                     settling = false;
                     if (dismiss) close();
-                    else bottom.setVisibility(View.INVISIBLE);
+                    else front.setVisibility(View.INVISIBLE);
                 }).start();
     }
 
@@ -663,7 +838,7 @@ public final class Home extends Activity {
         else if (settling || touch == Touch.DRAG) {
             settling = false;
             drawer.setTranslationY(0);
-            bottom.setVisibility(View.INVISIBLE);
+            front.setVisibility(View.INVISIBLE);
         }
         resetTouch();
     }
@@ -720,15 +895,13 @@ public final class Home extends Activity {
             else if (touch == Touch.PULL && dy > slop) {
                 cancelChild(e);
                 touch = Touch.DRAG;
-                bottom.setVisibility(View.VISIBLE);
+                front.setVisibility(View.VISIBLE);
             } else if (touch == Touch.OPEN && dy < -dp(42)) {
                 cancelChild(e);
                 touch = Touch.CONSUME;
                 open();
             }
         }
-        if (touch == Touch.DRAG && action == MotionEvent.ACTION_MOVE)
-            drawer.setTranslationY(Math.max(0,dy-slop));
         boolean consumed = touch == Touch.DRAG || touch == Touch.CONSUME;
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (touch == Touch.DRAG) {
