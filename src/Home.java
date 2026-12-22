@@ -56,8 +56,14 @@ public final class Home extends Activity {
         loader = new Handler(thread.getLooper());
     }
     private int binds, misses;
+    // Milliseconds from start until the list and its first icons were on hand.
+    private long born, listed, drawn;
     private final List<Runnable> completed = new ArrayList<>();
     private boolean ready;
+    // True once Android has confirmed the installed apps. Until then the list can be out of date.
+    private boolean verified;
+    private Saved saved;
+    private List<App> restored = Collections.emptyList();
     private final Set<String> changed = new HashSet<>();
     private enum Touch { CHILD, OPEN, RAISE, PULL, DRAG, HELD, CARRY, CONSUME }
     private Touch touch = Touch.CHILD;
@@ -77,25 +83,34 @@ public final class Home extends Activity {
         }
     };
 
-    private static class App {
+    static final class App {
         final ComponentName component;
         final String id, label, match, key, sourceDir;
         final boolean system;
         final Set<Icon> targets = Collections.newSetFromMap(new WeakHashMap<>());
         int pending;
         StaticLayout layout;
-        App(ResolveInfo info, PackageManager pm, String config) {
-            component = new ComponentName(info.activityInfo.packageName, info.activityInfo.name);
-            id = component.flattenToString();
-            label = info.loadLabel(pm).toString().trim();
-            String pkg = component.getPackageName();
-            match = (label + "\n" + pkg).toLowerCase(Locale.ROOT);
-            ApplicationInfo ai = info.activityInfo.applicationInfo;
-            system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-            sourceDir = ai.sourceDir;
-            String identity = id + "|" + sourceDir + "|" + new java.io.File(sourceDir).lastModified() + "|"
-                    + info.getIconResource() + "|" + config;
-            key = pkg + "_i_" + UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        App(ResolveInfo info, PackageManager pm, String key) {
+            this(new ComponentName(info.activityInfo.packageName, info.activityInfo.name).flattenToString(),
+                    info.loadLabel(pm).toString().trim(), info.activityInfo.applicationInfo.sourceDir, key,
+                    (info.activityInfo.applicationInfo.flags
+                            & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
+        }
+        App(String id, String label, String sourceDir, String key, boolean system) {
+            component = ComponentName.unflattenFromString(id);
+            this.id = id;
+            this.label = label;
+            this.sourceDir = sourceDir;
+            this.key = key;
+            this.system = system;
+            match = (label + "\n" + component.getPackageName()).toLowerCase(Locale.ROOT);
+        }
+        // Changes with the app file, icon, language or display. An equal key means an equal name and icon.
+        static String key(ResolveInfo info, String config) {
+            String pkg = info.activityInfo.packageName, dir = info.activityInfo.applicationInfo.sourceDir;
+            String identity = new ComponentName(pkg,info.activityInfo.name).flattenToString() + "|" + dir + "|"
+                    + new java.io.File(dir).lastModified() + "|" + info.getIconResource() + "|" + config;
+            return pkg + "_i_" + UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
     }
 
@@ -103,9 +118,11 @@ public final class Home extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        born = SystemClock.uptimeMillis();
         slop = ViewConfiguration.get(this).getScaledTouchSlop();
         Share.clean(this);
         icons = new Icons(getApplicationContext(),dp(48));
+        saved = new Saved(getFilesDir());
         Display display = getDisplay();
         if (display != null) {
             Display.Mode current = display.getMode();
@@ -122,12 +139,14 @@ public final class Home extends Activity {
         }
         worker.execute(() -> {
             SharedPreferences store = getSharedPreferences("home", MODE_PRIVATE);
-            String saved = store.getString("pins",null);
+            String pinned = store.getString("pins",null);
             String placed = store.getString("desk","");
+            List<App> list = saved.read();
             main.post(() -> {
                 if (isDestroyed()) return;
                 prefs = store;
-                if (saved != null && !saved.isEmpty()) Collections.addAll(pins, saved.split("\n"));
+                restored = list;
+                if (pinned != null && !pinned.isEmpty()) Collections.addAll(pins, pinned.split("\n"));
                 for (String line : placed.split("\n")) {
                     int gap = line.indexOf(' ');
                     if (gap > 0) desk.put(Integer.parseInt(line.substring(0,gap)),line.substring(gap+1));
@@ -312,6 +331,10 @@ public final class Home extends Activity {
             int x=(w-dp(46))/2;
             bounds.set(x,dp(11),x+dp(46),dp(11)+dp(46));
         }
+        // Shape the text before the first swipe instead of during it.
+        protected void onLayout(boolean resized,int l,int t,int r,int b) {
+            label((App)getTag(),Math.max(1,getWidth()-2*dp(3)));
+        }
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             App app = (App)getTag();
@@ -375,7 +398,7 @@ public final class Home extends Activity {
                 App app = (App)getChildAt(i).getTag();
                 if (!ids().contains(app.id) || apps.get(app.id)!=app) removeViewAt(i);
             }
-            for (String id : ids()) if (find(id) == null) {
+            for (String id : ids()) if (find(id) == null && apps.containsKey(id)) {
                 App app = apps.get(id);
                 Icon icon = create();
                 icon.setContentDescription(app.label);
@@ -543,12 +566,12 @@ public final class Home extends Activity {
         if (search == null) return;
         String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         if (q.equals(query)) return;
-        if (opening && !search.hasFocus()) { refreshPending = true; return; }
+        if (opening && !search.hasFocus() && !results.isEmpty()) { refreshPending = true; return; }
         query = q;
         results.clear();
         for (App app : apps.values())
             if (q.isEmpty() || app.match.contains(q)) results.add(app);
-        empty.setText(!ready ? "Loading apps…" : q.isEmpty() ? "No apps installed" : "No matching apps");
+        empty.setText(!ready ? "" : q.isEmpty() ? "No apps installed" : "No matching apps");
         adapter.notifyDataSetChanged();
     }
 
@@ -595,6 +618,12 @@ public final class Home extends Activity {
     private void reload(Map<String,ResolveInfo> scanned) {
         if (prefs == null) return;
         int version = ++generation;
+        if (!ready && !restored.isEmpty()) {
+            show(restored);
+            request(restored);
+        }
+        restored = Collections.emptyList();
+        List<App> shown = ready ? new ArrayList<>(apps.values()) : null;
         List<String> first = new ArrayList<>(pins);
         first.addAll(desk.values());
         Map<String,App> reuse = new HashMap<>(apps);
@@ -610,7 +639,7 @@ public final class Home extends Activity {
                 Map<String,App> favourites = new LinkedHashMap<>();
                 for (String id : first) {
                     ResolveInfo info = available.get(id);
-                    if (info != null) favourites.put(id,new App(info,pm,config));
+                    if (info != null) favourites.put(id,new App(info,pm,App.key(info,config)));
                 }
                 reuse.putAll(favourites);
                 publish(waitForChanges, () -> {
@@ -624,16 +653,22 @@ public final class Home extends Activity {
             for (String id : available.keySet()) {
                 if (version != generation) return;
                 App old = reuse.get(id);
-                list.add(old != null ? old : new App(available.get(id),pm,config));
+                ResolveInfo info = available.get(id);
+                String key = App.key(info,config);
+                list.add(old != null && old.key.equals(key) ? old : new App(info,pm,key));
             }
             Collator order = Collator.getInstance();
             list.sort((a,b) -> order.compare(a.label,b.label));
+            boolean same = list.equals(shown);
+            if (!same) saved.write(list);
             publish(waitForChanges, () -> {
                 if (version != generation) return;
-                apps.clear();
-                for (App app : list) apps.put(app.id,app);
-                ready = true;
+                verified = true;
                 changed.clear();
+                if (!same) {
+                    apps.clear();
+                    for (App app : list) apps.put(app.id,app);
+                }
                 if (!prefs.contains("pins")) {
                     for (String pkg : DEFAULTS) pinPackage(pkg);
                     for (String pkg : new String[]{"com.android.dialer","com.google.android.dialer",
@@ -647,15 +682,29 @@ public final class Home extends Activity {
                     }
                     save();
                 }
-                drawHome();
-                // FIFO order puts the first screen immediately after the dock.
-                for (String id : pins) request(apps.get(id));
-                for (String id : desk.values()) request(apps.get(id));
-                for (App app : list) request(app);
-                this.query = null;
-                filter();
+                if (same) drawHome();
+                else show(list);
+                request(list);
             });
         });
+    }
+
+    private void show(List<App> list) {
+        apps.clear();
+        for (App app : list) apps.put(app.id,app);
+        ready = true;
+        if (listed == 0) listed = SystemClock.uptimeMillis()-born;
+        drawHome();
+        query = null;
+        filter();
+    }
+
+    // FIFO order puts the first screen immediately after the home screen.
+    private void request(List<App> list) {
+        List<String> home = new ArrayList<>(pins);
+        home.addAll(desk.values());
+        for (String id : home) if (apps.containsKey(id)) request(apps.get(id));
+        for (App app : list) request(app);
     }
 
     private void publish(boolean waitForChanges, Runnable update) {
@@ -713,6 +762,11 @@ public final class Home extends Activity {
             for (Runnable update : completed) update.run();
             completed.clear();
         }
+        if (drawn == 0 && ready && results.size() > 0) {
+            int first = Math.min(28,results.size());
+            for (int i=0; i<first; i++) if (icons.peek(results.get(i).key) == null) return;
+            drawn = SystemClock.uptimeMillis()-born;
+        }
     }
 
     private void deliver(App app,Bitmap bitmap) {
@@ -730,7 +784,7 @@ public final class Home extends Activity {
         int count = 0;
         for (App app : apps.values()) if (icons.peek(app.key)!=null) count++;
         out.println(prefix+"StillIcons apps="+apps.size()+" ready="+count+" disk="+icons.disk
-                +" renders="+icons.renders+" binds="+binds+" misses="+misses+" pins="+pins.size()+" desk="+desk.size());
+                +" renders="+icons.renders+" binds="+binds+" misses="+misses+" pins="+pins.size()+" desk="+desk.size()+" listed="+listed+"ms drawn="+drawn+"ms");
     }
 
     private void save() {
@@ -741,9 +795,11 @@ public final class Home extends Activity {
     }
 
     private void drawHome() {
-        boolean gone = pins.removeIf(id -> !apps.containsKey(id));
-        gone |= desk.values().removeIf(id -> !apps.containsKey(id));
-        if (gone) save();
+        if (verified) {
+            boolean gone = pins.removeIf(id -> !apps.containsKey(id));
+            gone |= desk.values().removeIf(id -> !apps.containsKey(id));
+            if (gone) save();
+        }
         dock.sync();
         page.sync();
     }
