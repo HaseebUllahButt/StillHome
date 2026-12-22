@@ -326,9 +326,19 @@ public final class Home extends Activity {
             if (app.layout == null || app.layout.getWidth()!=width) app.layout = lines(app,width,labelPaint);
             return app.layout;
         }
+        // Lines break between words only. A long word gets smaller text, then an ellipsis.
         final StaticLayout lines(App app,int width,TextPaint paint) {
+            float widest = 0;
+            for (String word : app.label.split("\\s+")) widest = Math.max(widest,paint.measureText(word));
+            boolean fits = widest <= width;
+            if (!fits) {
+                float scale = Math.max(.8f,(width-1)/widest);
+                paint = new TextPaint(paint);
+                paint.setTextSize(paint.getTextSize()*scale);
+                fits = widest*scale <= width;
+            }
             return StaticLayout.Builder.obtain(app.label,0,app.label.length(),paint,width)
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(fits ? 2 : 1)
                     .setEllipsize(TextUtils.TruncateAt.END).build();
         }
     }
