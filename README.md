@@ -1,6 +1,6 @@
 # Still Home
 
-Still Home 1.7 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
+Still Home 1.8 uses the system wallpaper on Android 11 or later. It asks Android for permission to open the uninstall confirmation screen.
 
 1. Install the APK and open Still Home.
 2. Hold the wallpaper and tap **Choose home app**. Select Still Home. Select XOS Launcher here to switch back.
@@ -32,6 +32,7 @@ Android asks for permission the first time. Allow **Usage access** for Still Hom
 XOS turns off its square button while another launcher is the home app. To make it work, hold the wallpaper
 and tap **Make the square button work**. Turn on Still Home under **Accessibility**. It cannot read your screen.
 The button then opens the Still Home list from any app. Press it again to close the list.
+A crash or **Force stop** turns the button off. Still Home then shows a notice that opens the settings page.
 If your square button is on the right, choose that in the same menu. This works while the phone is upright.
 
 On first use the dock starts with the two Helm apps, Muse and Rekhta when available. Still Home checks for new and removed apps when you return home or open the app list. Hold the wallpaper to change it.
